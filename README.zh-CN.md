@@ -539,6 +539,7 @@ enabled = false
 | [@lighthouser-agent](https://github.com/lighthouser-agent) | [Fork 中的流处理](https://github.com/lighthouser-agent/codex-overload-fix/blob/c0b0b9dd/relay/sse.py)：参考其保守输出边界、多行 SSE、取消/超时及 Retry-After 处理，完善官方直连路径；未引入第三方服务适配。 |
 | [@yyx0506](https://github.com/yyx0506) | [Fork](https://github.com/yyx0506/codex-overload-fix)，自 `6165ae54` 起：参考正常 JSON 响应处理和图片输出事件覆盖；未引入账号池及网关功能。 |
 | [@ballardmandy69](https://github.com/ballardmandy69) | [Fork](https://github.com/ballardmandy69/codex-overload-fix)，自 `f3b374de` 起：参考 CR/LF、多行 SSE 的增量解析和保守输出分类；未引入替代进程管理器或 Cloudflare 403 重试。 |
+| [@CYZice](https://github.com/CYZice) | 在 [#9](https://github.com/NewBeeM4n/codex-overload-fix/issues/9) 提供请求体积对照与 SSE 抓包，定位到大工具回显会提前触发转发，并导致后续过载错误无法被诊断解析器识别。 |
 
 </details>
 

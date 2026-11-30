@@ -539,6 +539,7 @@ Shedding load is the right mechanism — a server-side queue at this scale turns
 | [@lighthouser-agent](https://github.com/lighthouser-agent) | The [fork's stream handling](https://github.com/lighthouser-agent/codex-overload-fix/blob/c0b0b9dd/relay/sse.py): conservative output boundaries, multiline SSE, cancellation/deadline handling and Retry-After informed the direct-endpoint reliability update. Third-party service adaptation was excluded. |
 | [@yyx0506](https://github.com/yyx0506) | The [fork](https://github.com/yyx0506/codex-overload-fix), starting at `6165ae54`: normal JSON response handling and image-output event coverage informed the direct-endpoint fixes. Account-pool and gateway features were excluded. |
 | [@ballardmandy69](https://github.com/ballardmandy69) | The [fork](https://github.com/ballardmandy69/codex-overload-fix), starting at `f3b374de`: incremental CR/LF/multiline SSE framing and conservative output classification. Alternative supervisors and Cloudflare 403 retries were excluded. |
+| [@CYZice](https://github.com/CYZice) | Provided request size comparisons and an SSE trace in [#9](https://github.com/NewBeeM4n/codex-overload-fix/issues/9), identifying how large tool echoes triggered early forwarding and prevented diagnostics from seeing subsequent overload errors. |
 
 </details>
 
