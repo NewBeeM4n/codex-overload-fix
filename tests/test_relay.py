@@ -114,6 +114,66 @@ class RelayTests(unittest.TestCase):
         status, _, body = self.request()
         self.assertEqual((status, body, MockUpstream.calls), (200, ok, 2))
 
+    def test_large_lifecycle_echo_can_retry_before_output(self):
+        setup = event({'type': 'response.created', 'response': {'output': [], 'tools': 'x' * 817000}})
+        refused = event({'type': 'error', 'error': {'code': 'server_is_overloaded'}})
+        ok = event({'type': 'response.output_text.delta', 'delta': 'test'})
+        MockUpstream.queued = [(200, 'text/event-stream', setup + refused), (200, 'text/event-stream', ok)]
+        relay.ARGS.max_attempts = 2
+        self.assertEqual(self.request()[2], ok)
+        self.assertEqual(MockUpstream.calls, 2)
+
+    def test_large_lifecycle_with_output_is_never_retried(self):
+        setup = event({'type': 'response.created', 'response': {'output': [{'text': 'already generated'}], 'tools': 'x' * 817000}})
+        refused = event({'type': 'error', 'error': {'code': 'server_is_overloaded'}})
+        MockUpstream.queued = [(200, 'text/event-stream', setup + refused)]
+        relay.ARGS.max_attempts = 2
+        self.assertEqual(self.request()[2], setup + refused)
+        self.assertEqual(MockUpstream.calls, 1)
+
+    def test_prelude_cap_is_logged_and_diagnostics_recover_after_large_frame(self):
+        relay.ARGS.prelude_limit = 262144
+        relay.ARGS.max_attempts = 3
+        setup = event({'type': 'response.created', 'response': {'output': [], 'tools': 'PRIVATE' * 120000}})
+        refused = event({'type': 'response.failed', 'response': {'error': {
+            'code': 'server_is_overloaded', 'message': 'PRIVATE_ERROR',
+            'headers': {'retry-after': '355', 'retry-after-ms': '355000'}}}})
+        MockUpstream.queued = [(200, 'text/event-stream', setup + refused)]
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(self.request()[2], setup + refused)
+        self.assertEqual(MockUpstream.calls, 1)
+        self.assertIn('prelude_cap_hit limit=262144B', output.getvalue())
+        self.assertIn('terminal=response.failed', output.getvalue())
+        self.assertIn('code=server_is_overloaded; retry_after=355s; skipped_events=1', output.getvalue())
+        self.assertNotIn('PRIVATE', output.getvalue())
+
+    def test_embedded_retry_hint_outlives_budget_without_resend_or_header_changes(self):
+        for kind in ('error', 'response.failed'):
+            with self.subTest(kind=kind):
+                error = {'code': 'server_is_overloaded', 'headers': {'retry-after-ms': '355000'}}
+                doc = {'type': kind, 'error': error} if kind == 'error' else {'type': kind, 'response': {'error': error}}
+                payload = event(doc)
+                MockUpstream.calls = 0
+                MockUpstream.queued = [(200, 'text/event-stream', payload)]
+                relay.ARGS.max_attempts = 3
+                relay.ARGS.total_budget = 0.15
+                started = time.monotonic()
+                status, headers, body = self.request()
+                self.assertEqual((status, body, MockUpstream.calls), (200, payload, 1))
+                self.assertEqual(headers['Retry-After'], '0')
+                self.assertNotIn('retry-after-ms', {k.lower() for k in headers})
+                self.assertLess(time.monotonic() - started, 1)
+
+    def test_unknown_error_code_is_not_logged(self):
+        payload = event({'type': 'response.failed', 'response': {'error': {'code': 'PRIVATE_CODE'}}})
+        MockUpstream.queued = [(200, 'text/event-stream', payload)]
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(self.request()[2], payload)
+        self.assertIn('code=other', output.getvalue())
+        self.assertNotIn('PRIVATE_CODE', output.getvalue())
+
     def stalled_stream(self, head):
         def send(handler):
             handler.send_response(200)
@@ -317,6 +377,24 @@ class RelayTests(unittest.TestCase):
 
 
 class FramingAndCancellationTests(unittest.TestCase):
+    def test_bounded_frames_skip_whole_event_and_resume_at_delimiter(self):
+        for newline in (b'\n', b'\r', b'\r\n'):
+            with self.subTest(newline=newline):
+                parser = relay.SSEFrames(max_bytes=64)
+                # The embedded data: line must not become a separate event.
+                raw = b'data: ' + b'x' * 200 + newline + b'data: fake' + newline * 2 + b'data: next' + newline * 2
+                result = []
+                for byte in raw:
+                    result.extend(parser.feed(bytes([byte])))
+                    self.assertLessEqual(len(parser.line) + sum(map(len, parser.data)), 64)
+                self.assertEqual(result, [b'next'])
+                self.assertEqual(parser.skipped, 1)
+
+    def test_retry_hints_are_finite_and_choose_longest_delay(self):
+        self.assertEqual(relay.retry_after({'retry-after': '2', 'Retry-After-Ms': '3500'}), 3.5)
+        for value in ('nan', 'inf', '-inf', '-1', 'invalid'):
+            self.assertEqual(relay.retry_after({'retry-after-ms': value}), 0)
+
     def test_frames_across_every_byte_with_all_line_endings(self):
         parser = relay.SSEFrames()
         payload = b'data: {"a":\r\ndata: 1}\r\n\r\n: comment\r\rdata: next\n\n'

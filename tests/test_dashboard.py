@@ -33,6 +33,24 @@ class DashboardTests(unittest.TestCase):
             self.assertNotIn('successful', result['counts'])
             self.assertFalse(dashboard.metrics(Path(tmp) / 'missing')['available'])
 
+    def test_sizes_and_stream_outcomes_are_numeric_and_preserve_privacy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'relay.log'
+            messages = [
+                '[10] POST /responses (511195B) | tools=299492B/23 PRIVATE',
+                '[10] prelude_cap_hit limit=1048576B; committing without replay',
+                '[10] stream ended: eof; terminal=response.failed; forwarded=9B; code=server_is_overloaded;',
+                '[11] stream ended: eof; terminal=none; forwarded=4B;',
+                '[12] stream ended: eof; terminal=response.completed; forwarded=3B;',
+                '[13] attempt 1: upstream 504, passthrough (upstream idle timeout)',
+            ]
+            path.write_text('\n'.join('2026-11-30 12:00:00 ' + m for m in messages), encoding='utf8')
+            result = dashboard.metrics(path, now=datetime(2026, 11, 30, 12, 1))
+            self.assertEqual(result['sizes'], dict(request_bytes_max=511195, tools_bytes_max=299492))
+            self.assertEqual(result['streams'], dict(completed=1, failed=1, interrupted=1, prelude_cap_hit=1))
+            self.assertEqual(result['counts']['http_errors'], 1)
+            self.assertNotIn('PRIVATE', json.dumps(result))
+
     def test_foreign_origin_and_host_rejected_and_raw_log_route_absent(self):
         with tempfile.TemporaryDirectory() as tmp:
             server = dashboard.Server(('127.0.0.1', 0), dashboard.Handler)

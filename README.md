@@ -20,6 +20,10 @@
 
 <br>
 
+## Update · November 30, 2026: large tool echoes
+
+[Issue #9](https://github.com/NewBeeM4n/codex-overload-fix/issues/9) identified large setup echoes forcing early forwarding and disabling later diagnostics. The relay now buffers up to 1 MiB before a conservative cap commit, resumes diagnostics after oversized events, and honors retry delays inside overload events. The dashboard shows request/tool size maxima and stream endings. A reported 194 KB pass / 271 KB refusal is not a universal threshold; reducing unused connectors may help, while a new conversation alone does not remove tool definitions. See [behavior, limits and evidence](docs/large-tool-echoes.md).
+
 ## Update · November 16, 2026: capacity errors may have been addressed
 
 [Tibo (@thsottiaux) posted on X](https://x.com/thsottiaux/status/2122206990101536852) that the Codex team **might have fixed the “model at capacity” errors**. The accompanying chart reports the share of daily active Codex users with at least one turn ending in a capacity error, falling from a peak of **6.82%** to **0.085%** by November 12. This is a user-level metric, not the failure rate of all requests.
