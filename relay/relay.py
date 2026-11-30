@@ -137,7 +137,7 @@ def retry_after(headers):
             delay = float(value) / divisor
         except (ValueError, TypeError, OverflowError):
             try:
-                delay = email.utils.parsedate_to_datetime(value).timestamp() - time.time() if divisor == 1 else 0
+                delay = email.utils.parsedate_to_datetime(value).timestamp() - time.time() if divisor == 1 and isinstance(value, str) else 0
             except (ValueError, TypeError, OverflowError):
                 delay = 0
         if math.isfinite(delay):

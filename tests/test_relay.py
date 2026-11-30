@@ -392,7 +392,7 @@ class FramingAndCancellationTests(unittest.TestCase):
 
     def test_retry_hints_are_finite_and_choose_longest_delay(self):
         self.assertEqual(relay.retry_after({'retry-after': '2', 'Retry-After-Ms': '3500'}), 3.5)
-        for value in ('nan', 'inf', '-inf', '-1', 'invalid'):
+        for value in ('nan', 'inf', '-inf', '-1', 'invalid', {}, [], None):
             self.assertEqual(relay.retry_after({'retry-after-ms': value}), 0)
 
     def test_frames_across_every_byte_with_all_line_endings(self):
