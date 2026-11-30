@@ -27,6 +27,8 @@ def metrics(path, minutes=60, now=None):
     counts = Counter(requests=0, retries=0, started=0, exhausted=0, cancelled=0, http_errors=0)
     buckets = {}
     events = []
+    sizes = dict(request_bytes_max=0, tools_bytes_max=0)
+    streams = Counter(completed=0, failed=0, interrupted=0, prelude_cap_hit=0)
     available = True
     try:
         with Path(path).open('rb') as handle:
@@ -49,7 +51,12 @@ def metrics(path, minutes=60, now=None):
             continue
         message = match[2]
         category = None
-        if REQUEST.match(message):
+        request = REQUEST.match(message)
+        if request:
+            sizes["request_bytes_max"] = max(sizes["request_bytes_max"], int(request[2]))
+            tools = re.search(r"\btools=(\d+)B/\d+", message)
+            if tools:
+                sizes["tools_bytes_max"] = max(sizes["tools_bytes_max"], int(tools[1]))
             category = 'requests'
         else:
             result = RESULT.match(message)
@@ -59,12 +66,22 @@ def metrics(path, minutes=60, now=None):
                     category = 'retries'
                 elif detail == 'ok, streaming':
                     category = 'started'
-                elif re.fullmatch(r'upstream [45]\d\d, passthrough', detail):
+                elif re.fullmatch(r'upstream [45]\d\d, passthrough(?: \([^\r\n]*\))?', detail):
                     category = 'http_errors'
             elif re.match(r'^\[\d+\] giving up after \d+ attempts$', message):
                 category = 'exhausted'
             elif re.match(r'^\[\d+\] abandoning retries after \d+ attempts \(client gone\)$', message):
                 category = 'cancelled'
+        if re.match(r"^\[\d+\] prelude_cap_hit ", message):
+            streams["prelude_cap_hit"] += 1
+        elif re.match(r"^\[\d+\] stream ended: ", message):
+            if "; terminal=response.completed;" in message:
+                streams["completed"] += 1
+            elif any("; terminal=" + kind + ";" in message for kind in
+                     ("error", "response.error", "response.failed", "response.incomplete")):
+                streams["failed"] += 1
+            else:
+                streams["interrupted"] += 1
         if category:
             counts[category] += 1
             bucket = stamp.strftime('%H:%M')
@@ -72,6 +89,7 @@ def metrics(path, minutes=60, now=None):
             # Whitelisted categories only: never send original log text.
             events.append({'time': stamp.strftime('%H:%M:%S'), 'kind': category})
     return {'available': available, 'minutes': minutes, 'counts': dict(counts),
+            'sizes': sizes, 'streams': dict(streams),
             'trend': [{'time': t, 'requests': c['requests'], 'retries': c['retries']}
                       for t, c in buckets.items()], 'events': events[-30:][::-1]}
 

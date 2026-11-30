@@ -20,6 +20,10 @@
 
 <br>
 
+## 2026 年 11 月 30 日进展：大工具回显处理
+
+[Issue #9](https://github.com/NewBeeM4n/codex-overload-fix/issues/9) 指出了大准备帧会提前触发转发、并让后续诊断停止的问题。中继现在默认预读最多 1 MiB，超大事件后恢复诊断，并遵守过载事件内的退避时间；面板新增请求/工具体积最大值及流结束统计。报告中的 194 KB 通过、271 KB 拒绝并不是通用阈值；可尝试关闭未使用的连接器，仅开新会话不会移除工具定义。详见[处理边界与证据说明](docs/large-tool-echoes.md)。
+
 ## 2026 年 11 月 16 日进展：满载问题可能已得到修复
 
 [Tibo（@thsottiaux）在 X 发文](https://x.com/thsottiaux/status/2122206990101536852)，表示 Codex 团队**可能已经修复了“model at capacity”错误**。配图显示，每天至少有一轮任务以容量错误结束的 Codex 日活用户占比，从峰值 **6.82%** 降至 11 月 12 日的 **0.085%**。这是受影响用户的占比，并不是所有请求的失败率。
@@ -535,6 +539,7 @@ enabled = false
 | [@lighthouser-agent](https://github.com/lighthouser-agent) | [Fork 中的流处理](https://github.com/lighthouser-agent/codex-overload-fix/blob/c0b0b9dd/relay/sse.py)：参考其保守输出边界、多行 SSE、取消/超时及 Retry-After 处理，完善官方直连路径；未引入第三方服务适配。 |
 | [@yyx0506](https://github.com/yyx0506) | [Fork](https://github.com/yyx0506/codex-overload-fix)，自 `6165ae54` 起：参考正常 JSON 响应处理和图片输出事件覆盖；未引入账号池及网关功能。 |
 | [@ballardmandy69](https://github.com/ballardmandy69) | [Fork](https://github.com/ballardmandy69/codex-overload-fix)，自 `f3b374de` 起：参考 CR/LF、多行 SSE 的增量解析和保守输出分类；未引入替代进程管理器或 Cloudflare 403 重试。 |
+| [@CYZice](https://github.com/CYZice) | 在 [#9](https://github.com/NewBeeM4n/codex-overload-fix/issues/9) 提供请求体积对照与 SSE 抓包，定位到大工具回显会提前触发转发，并导致后续过载错误无法被诊断解析器识别。 |
 
 </details>
 

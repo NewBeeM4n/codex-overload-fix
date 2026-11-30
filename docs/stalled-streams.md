@@ -37,7 +37,7 @@ After forwarding begins, the relay now logs a summary such as:
 - terminal=response.completed: a complete SSE response.completed event was observed.
 - terminal=none: no recognized terminal event was observed; this is not proof of overload.
 
-The terminal field is an allowlisted event type, never event text, IDs, or error messages. Diagnostic inspection is bounded and may stop on an oversized partial event. Raw response bytes are still forwarded unchanged. Non-SSE and compressed bodies are not inspected; their terminal field remains none.
+The terminal field is an allowlisted event type, never event text, IDs, or error messages. Diagnostic inspection is bounded: oversized events are skipped through their SSE delimiter, then inspection resumes at the next event. See [large tool echoes](large-tool-echoes.md) for prelude limits and embedded retry hints. Raw response bytes are still forwarded unchanged. Non-SSE and compressed bodies are not inspected; their terminal field remains none.
 
 Before forwarding starts, the existing upstream status log now also identifies early EOF, idle timeout, the pre-output deadline, or client cancellation. The existing POST log records request sizes and model settings; it does not record request or response content. When reporting a recurrence, share only the few corresponding log lines after checking them for sensitive metadata, together with Codex version, platform, and whether a proxy was used.
 

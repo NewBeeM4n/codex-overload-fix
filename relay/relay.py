@@ -73,7 +73,12 @@ def is_overload(err):
 
 class SSEFrames:
     """Frame multiline SSE data across chunks, including CR, LF and CRLF."""
-    def __init__(self):
+    def __init__(self, max_bytes=None):
+        self.max_bytes = max_bytes
+        self.event_bytes = 0
+        self.line_length = 0
+        self.skipping = False
+        self.skipped = 0
         self.line = bytearray()
         self.data = []
         self.after_cr = False
@@ -88,28 +93,74 @@ class SSEFrames:
                 line = bytes(self.line)
                 self.line.clear()
                 self.after_cr = char == 13
-                if not line:
+                empty = self.line_length == 0
+                self.line_length = 0
+                if empty:
+                    self.event_bytes = 0
+                    self.skipping = False
                     if self.data:
                         payload = b"\n".join(self.data)
                         self.data.clear()
                         yield payload
-                elif line.startswith(b"data:"):
+                elif not self.skipping and line.startswith(b"data:"):
                     value = line[5:]
                     self.data.append(value[1:] if value.startswith(b" ") else value)
             else:
-                self.line.append(char)
+                self.line_length += 1
+                self.event_bytes += 1
+                if self.max_bytes is not None and self.event_bytes > self.max_bytes:
+                    if not self.skipping:
+                        self.skipped += 1
+                    self.skipping = True
+                    self.line.clear()
+                    self.data.clear()
+                if not self.skipping:
+                    self.line.append(char)
+
+
+class ResponseHeaders(dict):
+    # Scheduling metadata is not an HTTP header and must never be forwarded.
+    event_retry_after = 0.0
+
+
+class ResponseHeaders(dict):
+    # Scheduling metadata is not an HTTP header and must never be forwarded.
+    event_retry_after = 0.0
 
 
 def retry_after(headers):
-    value = next((v for k, v in headers.items() if k.lower() == "retry-after"), "")
-    try:
-        delay = float(value)
-    except (ValueError, TypeError):
+    normalized = {str(k).lower(): v for k, v in headers.items()}
+    delays = [getattr(headers, "event_retry_after", 0.0)]
+    for key, divisor in (("retry-after", 1), ("retry-after-ms", 1000)):
+        value = normalized.get(key, "")
         try:
-            delay = email.utils.parsedate_to_datetime(value).timestamp() - time.time()
+            delay = float(value) / divisor
         except (ValueError, TypeError, OverflowError):
-            return 0.0
-    return max(0.0, min(delay, 86400.0))
+            try:
+                delay = email.utils.parsedate_to_datetime(value).timestamp() - time.time() if divisor == 1 and isinstance(value, str) else 0
+            except (ValueError, TypeError, OverflowError):
+                delay = 0
+        if math.isfinite(delay):
+            delays.append(max(0.0, min(delay, 86400.0)))
+    return max(delays)
+
+
+def event_details(payload):
+    try:
+        evt = json.loads(payload)
+    except (ValueError, TypeError, RecursionError):
+        return None, {}
+    if not isinstance(evt, dict):
+        return None, {}
+    response = evt.get("response")
+    response = response if isinstance(response, dict) else {}
+    error = response.get("error") or evt.get("error")
+    return evt.get("type"), error if isinstance(error, dict) else evt
+
+
+def event_delay(error):
+    headers = error.get("headers")
+    return retry_after(headers) if isinstance(headers, dict) else 0.0
 
 
 class InterruptibleReader(io.RawIOBase):
@@ -298,7 +349,7 @@ def attempt(path, headers, body, timeout, commit_by, cancelled=lambda: False,
         conn.request("POST", path, body=body, headers=headers)
         conn.sock = WatchedSocket(conn.sock, watch, timeout)
         resp = conn.getresponse()
-        response_headers = dict(resp.getheaders())
+        response_headers = ResponseHeaders(resp.getheaders())
         if resp.status != 200:
             data = resp.read()
             try:
@@ -318,9 +369,10 @@ def attempt(path, headers, body, timeout, commit_by, cancelled=lambda: False,
             return "stream", 200, response_headers, b"", conn, resp
         watch.stream_idle_timeout = stream_idle_timeout
         prelude = bytearray()
-        parser = SSEFrames()
+        prelude_limit = getattr(ARGS, "prelude_limit", 1048576)
+        parser = SSEFrames(max_bytes=prelude_limit)
         while True:
-            chunk = resp.read1(65536)
+            chunk = resp.read1(min(65536, prelude_limit - len(prelude)))
             if not chunk:
                 # EOF is not evidence of overload. Surface it without replay.
                 return "passthrough", 502, {"Content-Type": "text/plain"}, b"relay: upstream ended before output\n", None, "early EOF"
@@ -330,12 +382,15 @@ def attempt(path, headers, body, timeout, commit_by, cancelled=lambda: False,
                     continue
                 verdict, info = classify_event(payload)
                 if verdict == "retry":
+                    _, error = event_details(payload)
+                    response_headers.event_retry_after = event_delay(error)
                     return "retry", 200, response_headers, bytes(prelude), None, info
                 if verdict == "commit":
                     break
             else:
                 verdict = None
-            if verdict == "commit" or len(prelude) >= 262144:
+            if verdict == "commit" or len(prelude) >= prelude_limit:
+                conn._relay_prelude_cap_hit = verdict != "commit"
                 watch.commit()
                 conn._relay_watch = watch
                 retained = True
@@ -476,6 +531,10 @@ class Handler(BaseHTTPRequestHandler):
                 stream_idle_timeout=getattr(ARGS, "stream_idle_timeout", None),
             )
             if mode == "stream":
+                if getattr(conn, "_relay_prelude_cap_hit", False):
+                    log(f"[{cport}] prelude_cap_hit limit={len(prelude)}B; committing without replay")
+                if getattr(conn, "_relay_prelude_cap_hit", False):
+                    log(f"[{cport}] prelude_cap_hit limit={len(prelude)}B; committing without replay")
                 log(f"[{cport}] attempt {attempt_no}: ok, streaming")
                 self._stream_back(resp_headers, prelude, conn, resp)
                 return
@@ -484,7 +543,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_simple(status, resp_headers, prelude)
                 return
             last = (status, resp_headers, prelude)
-            log(f"[{cport}] attempt {attempt_no}: retryable ({resp})")
+            log(f"[{cport}] attempt {attempt_no}: retryable ({resp}) retry_after={retry_after(resp_headers):g}s")
             if attempt_no >= ARGS.max_attempts or time.monotonic() >= deadline:
                 log(f"[{cport}] giving up after {attempt_no} attempts")
                 self._retry_failure(*last)
@@ -536,27 +595,26 @@ class Handler(BaseHTTPRequestHandler):
         forwarded = 0
         outcome = "eof"
         terminal = "none"
-        parser = SSEFrames()
+        parser = SSEFrames(max_bytes=262144)
+        error_code = "none"
+        retry_delay = 0.0
         inspect_sse = (any(k.lower() == "content-type" and "text/event-stream" in v.lower()
                            for k, v in resp_headers.items())
                        and not any(k.lower() == "content-encoding" and v.lower() not in ("", "identity")
                                    for k, v in resp_headers.items()))
 
         def observe(chunk):
-            nonlocal terminal, parser
-            if inspect_sse and parser is not None:
+            nonlocal terminal, error_code, retry_delay
+            if inspect_sse:
                 for payload in parser.feed(chunk):
-                    try:
-                        evt = json.loads(payload)
-                    except (ValueError, TypeError, RecursionError):
-                        continue
-                    kind = evt.get("type") if isinstance(evt, dict) else None
+                    kind, error = event_details(payload)
                     if kind in ("response.completed", "response.failed", "response.incomplete",
                                 "response.error", "error"):
                         terminal = kind
-                # Diagnostics must not accumulate an unbounded partial event.
-                if len(parser.line) + sum(map(len, parser.data)) > 262144:
-                    parser = None
+                        code = error.get("code")
+                        error_code = ("none" if kind == "response.completed" else
+                                      code if isinstance(code, str) and code in OVERLOAD_CODES else "other")
+                        retry_delay = event_delay(error)
         try:
             self.send_response(200)
             ctype = next((v for k, v in resp_headers.items() if k.lower() == "content-type"), "text/event-stream")
@@ -588,7 +646,8 @@ class Handler(BaseHTTPRequestHandler):
                 outcome = watch.reason
             cport = getattr(self, "client_address", (None, "?"))[1]
             log(f"[{cport}] stream ended: {outcome}; terminal={terminal}; "
-                f"forwarded={forwarded}B; elapsed={time.monotonic() - started:.1f}s; not replayed")
+                f"forwarded={forwarded}B; elapsed={time.monotonic() - started:.1f}s; "
+                f"code={error_code}; retry_after={retry_delay:g}s; skipped_events={parser.skipped}; not replayed")
             if watch:
                 watch.close()
             if hasattr(resp, 'close'):
@@ -649,6 +708,8 @@ def main():
     p.add_argument("--backoff-max", type=float, default=8.0)
     p.add_argument("--commit-deadline", type=float, default=120.0,
                    help="max seconds to hold the stream head while deciding to retry")
+    p.add_argument("--prelude-limit", type=int, default=1048576,
+                   help="maximum buffered SSE head in bytes before conservative commit (default: 1 MiB)")
     p.add_argument("--timeout", type=float, default=600.0)
     p.add_argument("--stream-idle-timeout", type=positive_seconds, default=None,
                    help="max seconds without upstream bytes in an SSE response (default: --timeout); "
@@ -656,6 +717,8 @@ def main():
     p.add_argument("--log", default="")
     p.add_argument("--identity-file", default="", help="local key for installer readiness verification")
     ARGS = p.parse_args()
+    if not 1 <= ARGS.prelude_limit <= 16 * 1024 * 1024:
+        p.error("--prelude-limit must be 1..16777216 bytes")
     ARGS.identity_key = b""
     with open(__file__, "rb") as f:
         ARGS.relay_digest = hashlib.sha256(f.read()).hexdigest()
