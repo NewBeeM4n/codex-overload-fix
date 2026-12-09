@@ -20,6 +20,26 @@
 
 <br>
 
+## 2026 年 12 月 9 日进展：空 Content-Type 的静默断流
+
+实测反馈：中继已安装，`/responses` 仍可能反复出现 `正在重新连接… /5` 与
+`Selected model is at capacity`，`/compact` 同样失败。原因是上游在丢弃请求时有时返回
+**HTTP 200 + 空 Content-Type**，前导只有占位事件（空 assistant message、reasoning 项、
+content part），随后要么发出 `server_is_overloaded` 事件，要么静默断开；而事件里的
+`Retry-After` 长达 319–369 秒。旧版中继因空 Content-Type 把正文当作非 SSE 原样转发，
+又把占位事件当成了真实输出提前提交，断流因此直达客户端；单次等待还可能耗尽 300 秒预算。
+
+本次修复（`relay/relay.py`）：
+
+- 空 `Content-Type` 按 SSE 解析，在提交前识别内嵌的满载事件；
+- 占位事件不再提交，输出前的断流可以安全重试；
+- 输出前 early EOF 改为可重试；
+- 新增 `--retry-after-cap`（默认 30 秒），避免一次等待吃光预算。
+
+实测：新会话在 3 次满载重试后返回 `PONG`；一个 263 KB / 363 项的长线程在 6 次连接错误 +
+1 次 319 秒提示（截断为 30 秒）后成功返回。分析与证据见[静默断流说明](docs/silent-overload-streams.zh-CN.md)；
+历史体积本身失控时，另有[非官方长线程处置说明](docs/large-thread-recovery.zh-CN.md)（有风险，先读警告）。
+
 ## 2026 年 11 月 30 日进展：大工具回显处理
 
 [Issue #9](https://github.com/NewBeeM4n/codex-overload-fix/issues/9) 指出了大准备帧会提前触发转发、并让后续诊断停止的问题。中继现在默认预读最多 1 MiB，超大事件后恢复诊断，并遵守过载事件内的退避时间；面板新增请求/工具体积最大值及流结束统计。报告中的 194 KB 通过、271 KB 拒绝并不是通用阈值；可尝试关闭未使用的连接器，仅开新会话不会移除工具定义。详见[处理边界与证据说明](docs/large-tool-echoes.md)。
@@ -311,7 +331,7 @@ python3 relay/relay.py --port 8787 --log relay.log --max-attempts 30 --backoff-b
 
 正常 JSON 和压缩响应直接透传，不会误按 SSE 重试。工具、推理、图片和未知输出事件会保守地开始转发。取消和输出前的截止时间可以打断阻塞读取，Retry-After 等待受总重试预算约束。请求发出后若网络中断，上游是否已经执行并不确定，因此会返回错误，不会自动重发该 POST。
 
-若任务一直显示运行、约 300 秒后才恢复，且没有明确容量错误（[#7](https://github.com/NewBeeM4n/codex-overload-fix/issues/7)），请参阅[断流诊断与处理边界](docs/stalled-streams.md)。手动启动可按需添加 `--stream-idle-timeout 60`，默认等待时长不变；缩短等待也可能打断正常的静默推理。流结束日志会区分空闲超时、EOF 和传输中断，并标记是否收到 SSE 结束事件；状态不确定的 POST 不会被自动重发。
+若任务一直显示运行、约 300 秒后才恢复，且没有明确容量错误（[#7](https://github.com/NewBeeM4n/codex-overload-fix/issues/7)），请参阅[断流诊断与处理边界](docs/stalled-streams.md)。手动启动可按需添加 `--stream-idle-timeout 60`，默认等待时长不变；缩短等待也可能打断正常的静默推理。流结束日志会区分空闲超时、EOF 和传输中断，并标记是否收到 SSE 结束事件；状态不确定的 POST 不会被自动重发。如果日志里每次尝试都在转发 4–5 KB 后出现 `eof; terminal=none`，客户端却报容量错误，请参阅[静默断流说明](docs/silent-overload-streams.zh-CN.md)。
 
 <br>
 

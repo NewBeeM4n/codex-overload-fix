@@ -123,11 +123,6 @@ class ResponseHeaders(dict):
     event_retry_after = 0.0
 
 
-class ResponseHeaders(dict):
-    # Scheduling metadata is not an HTTP header and must never be forwarded.
-    event_retry_after = 0.0
-
-
 def retry_after(headers):
     normalized = {str(k).lower(): v for k, v in headers.items()}
     delays = [getattr(headers, "event_retry_after", 0.0)]
@@ -327,8 +322,11 @@ def classify_event(payload):
     item = evt.get("item")
     if (kind == "response.output_item.added" and isinstance(item, dict)
             and item.get("type") == "message" and item.get("role") == "assistant"
-            and item.get("content") == []
-            and set(item) <= {"id", "type", "role", "status", "content", "phase"}):
+            and not item.get("content")):
+        return None, None
+    if kind == "response.output_item.added" and isinstance(item, dict) and item.get("type") == "reasoning":
+        return None, None
+    if kind in ("response.content_part.added", "response.reasoning_summary_part.added"):
         return None, None
     return "commit", "output event"
 
@@ -361,8 +359,10 @@ def attempt(path, headers, body, timeout, commit_by, cancelled=lambda: False,
             return mode, resp.status, response_headers, data, None, "http " + str(resp.status)
         ctype = resp.getheader("Content-Type", "").lower()
         encoding = resp.getheader("Content-Encoding", "identity").lower()
-        if "text/event-stream" not in ctype or encoding not in ("", "identity"):
-            # No SSE inspection of JSON, binary, or compressed bodies.
+        if (ctype and "text/event-stream" not in ctype) or encoding not in ("", "identity"):
+            # No SSE inspection of JSON, binary, or compressed bodies. An empty
+            # content-type is treated as SSE: the upstream sends that on dropped
+            # streams and we need to see the events to decide on replay.
             watch.commit()
             conn._relay_watch = watch
             retained = True
@@ -374,8 +374,10 @@ def attempt(path, headers, body, timeout, commit_by, cancelled=lambda: False,
         while True:
             chunk = resp.read1(min(65536, prelude_limit - len(prelude)))
             if not chunk:
-                # EOF is not evidence of overload. Surface it without replay.
-                return "passthrough", 502, {"Content-Type": "text/plain"}, b"relay: upstream ended before output\n", None, "early EOF"
+                # Empty stream before any model output: the upstream accepted the
+                # request then dropped it (observed overload behavior). Nothing was
+                # sent to the client yet, so replaying is safe.
+                return "retry", 502, {"Content-Type": "text/plain"}, b"", None, "early EOF"
             prelude.extend(chunk)
             for payload in parser.feed(chunk):
                 if not payload:
@@ -533,8 +535,6 @@ class Handler(BaseHTTPRequestHandler):
             if mode == "stream":
                 if getattr(conn, "_relay_prelude_cap_hit", False):
                     log(f"[{cport}] prelude_cap_hit limit={len(prelude)}B; committing without replay")
-                if getattr(conn, "_relay_prelude_cap_hit", False):
-                    log(f"[{cport}] prelude_cap_hit limit={len(prelude)}B; committing without replay")
                 log(f"[{cport}] attempt {attempt_no}: ok, streaming")
                 self._stream_back(resp_headers, prelude, conn, resp)
                 return
@@ -549,7 +549,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._retry_failure(*last)
                 return
             delay = min(ARGS.backoff_max, ARGS.backoff_base * (1.6 ** (attempt_no - 1)))
-            delay = max(delay * random.uniform(0.7, 1.3), retry_after(resp_headers))
+            delay = max(delay * random.uniform(0.7, 1.3),
+                        min(retry_after(resp_headers), getattr(ARGS, "retry_after_cap", 30.0)))
             end = min(deadline, time.monotonic() + delay)
             while time.monotonic() < end:
                 if self._client_gone():
@@ -706,6 +707,9 @@ def main():
     p.add_argument("--total-budget", type=float, default=300.0)
     p.add_argument("--backoff-base", type=float, default=1.0)
     p.add_argument("--backoff-max", type=float, default=8.0)
+    p.add_argument("--retry-after-cap", type=positive_seconds, default=30.0,
+                   help="cap an embedded Retry-After hint before the next attempt "
+                        "(default: 30 seconds; the upstream has sent 319-369s hints)")
     p.add_argument("--commit-deadline", type=float, default=120.0,
                    help="max seconds to hold the stream head while deciding to retry")
     p.add_argument("--prelude-limit", type=int, default=1048576,

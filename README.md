@@ -20,6 +20,30 @@
 
 <br>
 
+## Update · December 9, 2026: silent drops with an empty Content-Type
+
+Even with the relay installed, `/responses` could still repeatedly show
+`Reconnecting… /5` and `Selected model is at capacity`, and `/compact` failed the same
+way. The upstream sometimes drops a request while answering **HTTP 200 with an empty
+`Content-Type`**, a prelude of placeholder events (empty assistant message, reasoning
+item, content part), then either a `server_is_overloaded` event or a silent close — and
+the embedded `Retry-After` was 319–369 s. The old relay forwarded that body untouched
+because the content type was empty, and committed on placeholder events that carried no
+output; the dead stream reached Codex, and a single wait could consume the whole 300 s
+budget.
+
+This update (`relay/relay.py`):
+
+- parses an empty `Content-Type` as SSE so an embedded overload event is visible;
+- defers placeholder events instead of committing;
+- retries a pre-output early EOF;
+- adds `--retry-after-cap` (default 30 s) so one hint cannot eat the budget.
+
+Field results: a fresh session returned `PONG` after three overload retries; a 263 KB /
+363-item thread answered after six connect errors plus one 319 s hint capped to 30 s.
+See [silent overload streams](docs/silent-overload-streams.md) and, for an unsupported
+large-thread recovery, [large thread recovery](docs/large-thread-recovery.md).
+
 ## Update · November 30, 2026: large tool echoes
 
 [Issue #9](https://github.com/NewBeeM4n/codex-overload-fix/issues/9) identified large setup echoes forcing early forwarding and disabling later diagnostics. The relay now buffers up to 1 MiB before a conservative cap commit, resumes diagnostics after oversized events, and honors retry delays inside overload events. The dashboard shows request/tool size maxima and stream endings. A reported 194 KB pass / 271 KB refusal is not a universal threshold; reducing unused connectors may help, while a new conversation alone does not remove tool definitions. See [behavior, limits and evidence](docs/large-tool-echoes.md).
@@ -311,7 +335,7 @@ What it *cannot* fix: a genuinely exhausted quota, an expired login, or a broken
 
 Normal JSON and compressed responses are passed through without SSE retries. Tool, reasoning, image and unknown output events commit the stream conservatively. Cancellation and the pre-output deadline interrupt blocked reads; Retry-After waits remain within the retry budget. A connection failure after sending a request has an uncertain outcome and is surfaced without automatically replaying that POST.
 
-For turns that appear to run silently for about 300 seconds without an explicit overload error ([#7](https://github.com/NewBeeM4n/codex-overload-fix/issues/7)), see [stalled-stream diagnostics](docs/stalled-streams.md). Manual launches can opt into `--stream-idle-timeout 60`; the default wait is unchanged. Shorter waits may interrupt legitimate silent reasoning. Stream-end logs distinguish idle timeout, EOF and transport failure and record whether a terminal SSE event was observed; ambiguous POSTs are never replayed.
+For turns that appear to run silently for about 300 seconds without an explicit overload error ([#7](https://github.com/NewBeeM4n/codex-overload-fix/issues/7)), see [stalled-stream diagnostics](docs/stalled-streams.md). Manual launches can opt into `--stream-idle-timeout 60`; the default wait is unchanged. Shorter waits may interrupt legitimate silent reasoning. Stream-end logs distinguish idle timeout, EOF and transport failure and record whether a terminal SSE event was observed; ambiguous POSTs are never replayed. If every attempt forwards 4–5 KB and then logs `eof; terminal=none` while the client reports a capacity error, see [silent overload streams](docs/silent-overload-streams.md).
 
 <br>
 
