@@ -143,8 +143,34 @@ class RelayTests(unittest.TestCase):
         payload = b'{"error": {"code": "server_is_overloaded"}}'
         MockUpstream.queued = [(200, '', payload)]
         relay.ARGS.max_attempts = 3
-        status, _, body = self.request()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status, _, body = self.request()
         self.assertEqual((status, body, MockUpstream.calls), (200, payload, 1))
+        self.assertIn('terminal=none', output.getvalue())
+
+    def test_empty_content_type_stream_logs_completion_terminal(self):
+        payload = event({'type': 'response.completed'})
+        MockUpstream.queued = [(200, '', payload)]
+        relay.ARGS.max_attempts = 3
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status, _, body = self.request()
+        self.assertEqual((status, body, MockUpstream.calls), (200, payload, 1))
+        self.assertIn('stream ended: eof; terminal=response.completed', output.getvalue())
+
+    def test_empty_content_type_post_commit_overload_logs_code(self):
+        delta = event({'type': 'response.output_text.delta', 'delta': 'test'})
+        overload = event({'type': 'error', 'error': {'code': 'server_is_overloaded'}})
+        payload = delta + overload
+        MockUpstream.queued = [(200, '', payload)]
+        relay.ARGS.max_attempts = 3
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status, _, body = self.request()
+        self.assertEqual((status, body, MockUpstream.calls), (200, payload, 1))
+        self.assertIn('terminal=error', output.getvalue())
+        self.assertIn('code=server_is_overloaded', output.getvalue())
 
     def test_looks_like_sse_start(self):
         self.assertTrue(relay.looks_like_sse_start(b'data: {"type": "x"}\n\n'))

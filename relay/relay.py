@@ -453,6 +453,9 @@ def attempt(path, headers, body, timeout, commit_by, cancelled=lambda: False,
                 verdict = None
             if verdict == "commit" or len(prelude) >= prelude_limit:
                 conn._relay_prelude_cap_hit = verdict != "commit"
+                # The decision was made here; carry it into forwarding so the
+                # log can still report terminal events for header-less streams.
+                conn._relay_inspect_sse = sse_decided
                 watch.commit()
                 conn._relay_watch = watch
                 retained = True
@@ -668,10 +671,9 @@ class Handler(BaseHTTPRequestHandler):
         parser = SSEFrames(max_bytes=262144)
         error_code = "none"
         retry_delay = 0.0
-        inspect_sse = (any(k.lower() == "content-type" and "text/event-stream" in v.lower()
-                           for k, v in resp_headers.items())
-                       and not any(k.lower() == "content-encoding" and v.lower() not in ("", "identity")
-                                   for k, v in resp_headers.items()))
+        # Reuse the decision made before committing instead of re-reading the
+        # headers: an empty Content-Type can still carry SSE (x-rush, PR #11).
+        inspect_sse = bool(getattr(conn, "_relay_inspect_sse", False))
 
         def observe(chunk):
             nonlocal terminal, error_code, retry_delay
