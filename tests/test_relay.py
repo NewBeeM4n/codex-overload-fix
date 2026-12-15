@@ -96,7 +96,8 @@ class RelayTests(unittest.TestCase):
             upstream_host='127.0.0.1', upstream_port=self.upstream.server_port,
             upstream_scheme='http', upstream_prefix='', proxy=None, log='',
             total_budget=3, max_attempts=1, timeout=2, commit_deadline=2,
-            backoff_max=0, backoff_base=0, identity_key=b'', relay_digest='')
+            backoff_max=0, backoff_base=0, identity_key=b'', relay_digest='',
+            retry_after_cap=None)
 
     def request(self):
         conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=5)
@@ -113,6 +114,128 @@ class RelayTests(unittest.TestCase):
         relay.ARGS.max_attempts = 2
         status, _, body = self.request()
         self.assertEqual((status, body, MockUpstream.calls), (200, ok, 2))
+
+    def test_empty_content_type_hidden_failure_is_retried(self):
+        # Observed upstream behaviour: HTTP 200, no Content-Type, a prelude of
+        # placeholder events, then either an overload event or a silent close.
+        placeholder = event({'type': 'response.created', 'response': {'output': []}})
+        overload = event({'type': 'error', 'error': {'code': 'server_is_overloaded'}})
+        ok = event({'type': 'response.output_text.delta', 'delta': 'test'})
+        for first in (placeholder, placeholder + overload):
+            with self.subTest(first=first):
+                MockUpstream.calls = 0
+                MockUpstream.queued = [(200, '', first), (200, 'text/event-stream', ok)]
+                relay.ARGS.max_attempts = 2
+                self.assertEqual(self.request()[2], ok)
+                self.assertEqual(MockUpstream.calls, 2)
+
+    def test_empty_content_type_with_output_is_not_replayed(self):
+        payload = event({'type': 'response.output_text.delta', 'delta': 'test'})
+        MockUpstream.queued = [(200, '', payload)]
+        relay.ARGS.max_attempts = 3
+        self.assertEqual(self.request()[2], payload)
+        self.assertEqual(MockUpstream.calls, 1)
+
+    def test_empty_content_type_non_sse_body_is_forwarded_untouched(self):
+        # Frame guard (suggested by x-rush on PR #11): a header-less body that
+        # does not open with an SSE frame is not held for inspection or
+        # replayed, even when it mentions an overload code.
+        payload = b'{"error": {"code": "server_is_overloaded"}}'
+        MockUpstream.queued = [(200, '', payload)]
+        relay.ARGS.max_attempts = 3
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status, _, body = self.request()
+        self.assertEqual((status, body, MockUpstream.calls), (200, payload, 1))
+        self.assertIn('terminal=none', output.getvalue())
+
+    def test_empty_content_type_stream_logs_completion_terminal(self):
+        payload = event({'type': 'response.completed'})
+        MockUpstream.queued = [(200, '', payload)]
+        relay.ARGS.max_attempts = 3
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status, _, body = self.request()
+        self.assertEqual((status, body, MockUpstream.calls), (200, payload, 1))
+        self.assertIn('stream ended: eof; terminal=response.completed', output.getvalue())
+
+    def test_empty_content_type_post_commit_overload_logs_code(self):
+        delta = event({'type': 'response.output_text.delta', 'delta': 'test'})
+        overload = event({'type': 'error', 'error': {'code': 'server_is_overloaded'}})
+        payload = delta + overload
+        MockUpstream.queued = [(200, '', payload)]
+        relay.ARGS.max_attempts = 3
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status, _, body = self.request()
+        self.assertEqual((status, body, MockUpstream.calls), (200, payload, 1))
+        self.assertIn('terminal=error', output.getvalue())
+        self.assertIn('code=server_is_overloaded', output.getvalue())
+
+    def test_looks_like_sse_start(self):
+        self.assertTrue(relay.looks_like_sse_start(b'data: {"type": "x"}\n\n'))
+        self.assertTrue(relay.looks_like_sse_start(b'event: message\ndata: {}\n\n'))
+        self.assertTrue(relay.looks_like_sse_start(b': keep-alive\n\ndata: {}\n\n'))
+        self.assertTrue(relay.looks_like_sse_start(b'\xef\xbb\xbfdata: {}\n\n'))
+        self.assertFalse(relay.looks_like_sse_start(b'{"error": {}}'))
+        self.assertFalse(relay.looks_like_sse_start(b'<html>nope</html>'))
+        self.assertIsNone(relay.looks_like_sse_start(b'da'))
+        self.assertIsNone(relay.looks_like_sse_start(b''))
+
+    def test_placeholder_output_events_do_not_commit_before_output(self):
+        placeholders = (
+            event({'type': 'response.output_item.added', 'item': {
+                'id': 'msg_1', 'type': 'message', 'role': 'assistant',
+                'status': 'in_progress', 'content': [],
+                'phase': 'commentary', 'future_field': 'x'}}),
+            event({'type': 'response.output_item.added', 'item': {
+                'id': 'rs_1', 'type': 'reasoning', 'summary': []}}),
+            event({'type': 'response.content_part.added',
+                   'part': {'type': 'output_text', 'text': ''}}),
+            event({'type': 'response.reasoning_summary_part.added',
+                   'part': {'type': 'summary_text', 'text': ''}}),
+        )
+        ok = event({'type': 'response.output_text.delta', 'delta': 'test'})
+        for placeholder in placeholders:
+            with self.subTest(placeholder=placeholder):
+                MockUpstream.calls = 0
+                MockUpstream.queued = [(200, 'text/event-stream', placeholder),
+                                       (200, 'text/event-stream', ok)]
+                relay.ARGS.max_attempts = 2
+                self.assertEqual(self.request()[2], ok)
+                self.assertEqual(MockUpstream.calls, 2)
+
+    def test_retry_after_hint_is_capped_only_when_opted_in(self):
+        overload = event({'type': 'error', 'error': {
+            'code': 'server_is_overloaded', 'headers': {'retry-after': '319'}}})
+        ok = event({'type': 'response.output_text.delta', 'delta': 'test'})
+        MockUpstream.queued = [(200, 'text/event-stream', overload),
+                               (200, 'text/event-stream', ok)]
+        relay.ARGS.max_attempts = 2
+        relay.ARGS.retry_after_cap = 0.2
+        started = time.monotonic()
+        self.assertEqual(self.request()[2], ok)
+        self.assertEqual(MockUpstream.calls, 2)
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_retry_after_hint_is_honoured_by_default(self):
+        # Default (no --retry-after-cap): a hint longer than the remaining
+        # budget is respected, not shortened; the relay waits out the budget
+        # and gives up without an early retry (issue #9 preference).
+        overload = event({'type': 'error', 'error': {
+            'code': 'server_is_overloaded', 'headers': {'retry-after': '319'}}})
+        ok = event({'type': 'response.output_text.delta', 'delta': 'test'})
+        MockUpstream.queued = [(200, 'text/event-stream', overload),
+                               (200, 'text/event-stream', ok)]
+        relay.ARGS.max_attempts = 5
+        relay.ARGS.total_budget = 0.5
+        self.assertIsNone(relay.ARGS.retry_after_cap)
+        started = time.monotonic()
+        self.request()
+        elapsed = time.monotonic() - started
+        self.assertEqual(MockUpstream.calls, 1)
+        self.assertGreaterEqual(elapsed, 0.4)
+        self.assertLess(elapsed, 2)
 
     def test_large_lifecycle_echo_can_retry_before_output(self):
         setup = event({'type': 'response.created', 'response': {'output': [], 'tools': 'x' * 817000}})

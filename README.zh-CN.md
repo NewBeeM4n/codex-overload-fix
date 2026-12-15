@@ -20,6 +20,17 @@
 
 <br>
 
+## 2026 年 12 月进展：静默满载流（空 Content-Type）
+
+有些被丢弃的 `/responses` 请求会以 **HTTP 200、空 `Content-Type`** 的形态到达：正文
+只有一段占位事件前导，随后要么是内嵌的 `server_is_overloaded` 事件，要么直接静默
+断开——旧中继会把这条死流原样转发，Codex 自己的重连耗尽后弹出容量报错。现在中继会
+在帧头护栏下把空 content type 按 SSE 解析（仅当正文确实以 SSE 帧开头；护栏由
+@x-rush 提出），占位事件不再被当作真实输出，输出前到达的 early EOF 可以重试。新增
+可选参数 `--retry-after-cap 秒数` 可限制过长的 `Retry-After` 提示（实测 319–369 秒）；
+它**默认关闭**，不显式开启时提示照单全收。现象、证据与取舍见
+[静默满载流](docs/silent-overload-streams.zh-CN.md)。
+
 ## 2026 年 11 月 30 日进展：大工具回显处理
 
 [Issue #9](https://github.com/NewBeeM4n/codex-overload-fix/issues/9) 指出了大准备帧会提前触发转发、并让后续诊断停止的问题。中继现在默认预读最多 1 MiB，超大事件后恢复诊断，并遵守过载事件内的退避时间；面板新增请求/工具体积最大值及流结束统计。报告中的 194 KB 通过、271 KB 拒绝并不是通用阈值；可尝试关闭未使用的连接器，仅开新会话不会移除工具定义。详见[处理边界与证据说明](docs/large-tool-echoes.md)。

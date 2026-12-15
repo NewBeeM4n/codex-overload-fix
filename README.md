@@ -20,6 +20,20 @@
 
 <br>
 
+## Update · December 2026: silent overload streams (empty Content-Type)
+
+Some dropped `/responses` requests arrive as **HTTP 200 with an empty `Content-Type`**,
+a prelude of placeholder events, and then either an embedded `server_is_overloaded`
+event or a silent close — the relay forwarded the dead stream and Codex surfaced the
+capacity error after its own reconnects. The relay now parses an empty content type as
+SSE behind a frame guard (only when the body actually opens with an SSE frame; guard
+suggested by @x-rush), defers placeholder events instead of treating them as output,
+and retries an early EOF that arrives before any output. A new opt-in
+`--retry-after-cap SECONDS` can bound very long `Retry-After` hints (319-369 s observed);
+it is **off by default**, so hints are honoured as-is unless you explicitly opt in.
+See [silent overload streams](docs/silent-overload-streams.md) for symptoms, evidence
+and tradeoffs.
+
 ## Update · November 30, 2026: large tool echoes
 
 [Issue #9](https://github.com/NewBeeM4n/codex-overload-fix/issues/9) identified large setup echoes forcing early forwarding and disabling later diagnostics. The relay now buffers up to 1 MiB before a conservative cap commit, resumes diagnostics after oversized events, and honors retry delays inside overload events. The dashboard shows request/tool size maxima and stream endings. A reported 194 KB pass / 271 KB refusal is not a universal threshold; reducing unused connectors may help, while a new conversation alone does not remove tool definitions. See [behavior, limits and evidence](docs/large-tool-echoes.md).
