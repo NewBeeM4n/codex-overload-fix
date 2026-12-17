@@ -303,7 +303,17 @@ def forward_headers(handler):
             continue
         out[k] = v
     out["Host"] = ARGS.upstream_host
-    out["Accept-Encoding"] = "identity"
+    # Only /responses needs an uncompressed body: the relay parses its SSE
+    # events to decide whether to retry. Other requests (notably the ~940 KB
+    # /models catalog) can stay compressed, so keep the client's encoding
+    # preference and pass response bytes through as they arrive. Forcing
+    # identity there made every catalog refresh a multi-second plain body
+    # and produced "failed to refresh available models" timeouts.
+    path = handler.path.split("?", 1)[0]
+    if handler.command == "POST" and path.endswith("/responses"):
+        out["Accept-Encoding"] = "identity"
+    elif handler.headers.get("Accept-Encoding"):
+        out["Accept-Encoding"] = handler.headers["Accept-Encoding"]
     return out
 
 
