@@ -34,12 +34,27 @@ class MockUpstream(BaseHTTPRequestHandler):
     queued = []
     calls = 0
     retry_delay = '0'
+    last_headers = {}
+    get_body = b'{}'
+    get_headers = {}
 
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        type(self).last_headers = dict(self.headers)
+        body = type(self).get_body
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        for key, value in type(self).get_headers.items():
+            self.send_header(key, value)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
         self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        type(self).last_headers = dict(self.headers)
         type(self).calls += 1
         status, content_type, payload = type(self).queued.pop(0)
         if callable(payload):
@@ -92,6 +107,9 @@ class RelayTests(unittest.TestCase):
         MockUpstream.calls = 0
         MockUpstream.retry_delay = '0'
         MockUpstream.queued = []
+        MockUpstream.last_headers = {}
+        MockUpstream.get_body = b'{}'
+        MockUpstream.get_headers = {}
         relay.ARGS = types.SimpleNamespace(
             upstream_host='127.0.0.1', upstream_port=self.upstream.server_port,
             upstream_scheme='http', upstream_prefix='', proxy=None, log='',
@@ -106,6 +124,32 @@ class RelayTests(unittest.TestCase):
         result = resp.status, dict(resp.getheaders()), resp.read()
         conn.close()
         return result
+
+    def test_non_responses_request_passes_accept_encoding_through(self):
+        payload = b'compressed-catalog-bytes'
+        MockUpstream.get_body = payload
+        MockUpstream.get_headers = {'Content-Encoding': 'gzip'}
+        conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=5)
+        conn.request('GET', '/backend-api/codex/models?client_version=0.178.0',
+                     headers={'Accept-Encoding': 'gzip, br'})
+        resp = conn.getresponse()
+        headers = dict(resp.getheaders())
+        body = resp.read()
+        conn.close()
+        self.assertEqual(MockUpstream.last_headers.get('Accept-Encoding'), 'gzip, br')
+        self.assertEqual(headers.get('Content-Encoding'), 'gzip')
+        self.assertEqual(body, payload)
+
+    def test_responses_request_still_forces_identity(self):
+        ok = event({'type': 'response.output_text.delta', 'delta': 'test'})
+        MockUpstream.queued = [(200, 'text/event-stream', ok)]
+        conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=5)
+        conn.request('POST', '/responses', b'{}', headers={'Accept-Encoding': 'gzip'})
+        resp = conn.getresponse()
+        status, body = resp.status, resp.read()
+        conn.close()
+        self.assertEqual((status, body), (200, ok))
+        self.assertEqual(MockUpstream.last_headers.get('Accept-Encoding'), 'identity')
 
     def test_retries_overload_before_output(self):
         overload = event({'type': 'error', 'error': {'code': 'server_is_overloaded'}})
