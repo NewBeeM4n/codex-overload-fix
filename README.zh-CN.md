@@ -8,7 +8,7 @@
 
 <p align="center"><sub>本地运行 &nbsp; / &nbsp; Python 3.9+ &nbsp; / &nbsp; Windows · macOS · Linux &nbsp; / &nbsp; MIT</sub></p>
 
-<p align="center"><a href="https://github.com/NewBeeM4n/codex-overload-fix/releases/latest"><strong>下载最新版本</strong></a> &nbsp; · &nbsp; <a href="https://github.com/NewBeeM4n/codex-overload-fix/releases/download/v1.5.1/codex-overload-fix-skill-1.5.1.zip">下载 Skill 包</a></p>
+<p align="center"><a href="https://github.com/NewBeeM4n/codex-overload-fix/releases/latest"><strong>下载最新版本</strong></a> &nbsp; · &nbsp; <a href="https://github.com/NewBeeM4n/codex-overload-fix/releases/download/v1.6.0/codex-overload-fix-skill-1.6.0.zip">下载 Skill 包</a></p>
 
 <p align="center"><a href="#快速开始">快速开始</a> · <a href="#通过-skill-调用">Skill 安装</a> · <a href="#可选的本地可视化面板">可视化面板</a> · <a href="#贡献者">贡献者</a></p>
 
@@ -24,7 +24,7 @@
 
 在 [#13](https://github.com/NewBeeM4n/codex-overload-fix/issues/13) 中，上游返回 HTTP 200，却没有提供 `Content-Type`。中继现在会检查正文开头，识别 SSE 流里的明确过载错误。已经有输出或仅发生断流时，中继不会重发请求。
 
-**识别到过载后，仍可能只尝试一次。** 例如，上游建议等 319 秒，默认总预算只有 300 秒。详见[等待时间与日志排查](docs/silent-overload-streams.zh-CN.md)。本次更新还允许模型列表按客户端支持的格式压缩传输，减少刷新时的下载量。以上改动尚未包含在 v1.5.1 中。
+**识别到过载后，仍可能只尝试一次。** 例如，上游建议等 319 秒，默认总预算只有 300 秒。详见[等待时间与日志排查](docs/silent-overload-streams.zh-CN.md)。本次更新还允许模型列表按客户端支持的格式压缩传输，减少刷新时的下载量。这些改动已随 v1.6.0 发布。
 
 ## 2026 年 11 月 30 日进展：大工具回显处理
 
@@ -165,7 +165,7 @@ bash scripts/uninstall-linux.sh                # 卸载，加 --purge 连日志�
 <details>
 <summary><strong>配置、卸载、代理与手动启动</strong></summary>
 
-### 升级到 v1.5.1：恢复原有 OpenAI 聊天
+### 升级到 v1.6.0：恢复原有 OpenAI 聊天
 
 下载并解压**新版发布包**，在新版项目目录打开终端，执行对应平台的两条命令。Skill 用户从新版包的 `runtime/` 目录执行。**先卸载，再替换或删除旧安装目录**，因为旧服务仍依赖原路径。升级时不要使用 `--purge` / `-Purge`。
 
@@ -262,7 +262,7 @@ python3 relay/relay.py --port 8787 --log relay.log --max-attempts 30 --backoff-b
 
 ## 通过 Skill 调用
 
-下载 [v1.5.1 Release](https://github.com/NewBeeM4n/codex-overload-fix/releases/tag/v1.5.1) 中免费、MIT 开源的 `codex-overload-fix-skill-1.5.1.zip`。包内包含 Skill 和完整运行文件，无需另行克隆仓库。
+下载 [v1.6.0 Release](https://github.com/NewBeeM4n/codex-overload-fix/releases/tag/v1.6.0) 中免费、MIT 开源的 `codex-overload-fix-skill-1.6.0.zip`。包内包含 Skill 和完整运行文件，无需另行克隆仓库。
 
 1. 解压 ZIP，保留整个 `codex-overload-fix` 文件夹，包括 `runtime/`。
 2. 按所用 Agent 的本地 Skill 安装方式安装。对于支持项目 `.agents/skills` 目录的客户端，放到 `.agents/skills/codex-overload-fix/`；其他客户端可能使用不同位置，请遵循其当前文档，必要时刷新或重启 Agent。
@@ -271,7 +271,7 @@ python3 relay/relay.py --port 8787 --log relay.log --max-attempts 30 --backoff-b
 
 安装 Skill 只会提供指令和运行文件，不会自动启动服务或修改配置。执行需要本地 Agent、Python 3.9+ 和安装授权。其他 Agent 可以帮助配置 Codex，但加载此 Skill 不会改变其他 Agent 自身的模型请求路径；纯云端聊天无法在你的电脑上安装服务。
 
-源码入口：[SKILL.md](skills/codex-overload-fix/SKILL.md)。分发时请使用完整 ZIP，不要只复制 SKILL.md。中继依赖安装位置，移动或删除 Skill 前请先卸载中继。打包命令：`python tools/make_skill_release.py v1.5.1 --out codex-overload-fix-skill-1.5.1.zip`。客户端发现规则请参照[官方 Skill 文档](https://developers.openai.com/codex/skills)。
+源码入口：[SKILL.md](skills/codex-overload-fix/SKILL.md)。分发时请使用完整 ZIP，不要只复制 SKILL.md。中继依赖安装位置，移动或删除 Skill 前请先卸载中继。打包命令：`python tools/make_skill_release.py v1.6.0 --out codex-overload-fix-skill-1.6.0.zip`。客户端发现规则请参照[官方 Skill 文档](https://developers.openai.com/codex/skills)。
 
 <br>
 
@@ -529,6 +529,9 @@ enabled = false
 <a href="https://github.com/lighthouser-agent"><img src="https://github.com/lighthouser-agent.png?size=96" width="48" height="48" alt="lighthouser-agent"></a>&nbsp;
 <a href="https://github.com/yyx0506"><img src="https://github.com/yyx0506.png?size=96" width="48" height="48" alt="yyx0506"></a>&nbsp;
 <a href="https://github.com/ballardmandy69"><img src="https://github.com/ballardmandy69.png?size=96" width="48" height="48" alt="ballardmandy69"></a>&nbsp;
+<a href="https://github.com/zqhehe"><img src="https://github.com/zqhehe.png?size=96" width="48" height="48" alt="zqhehe"></a>&nbsp;
+<a href="https://github.com/2310770803"><img src="https://github.com/2310770803.png?size=96" width="48" height="48" alt="2310770803"></a>&nbsp;
+<a href="https://github.com/frontend-coderL"><img src="https://github.com/frontend-coderL.png?size=96" width="48" height="48" alt="frontend-coderL"></a>&nbsp;
 <a href="https://github.com/CYZice"><img src="https://github.com/CYZice.png?size=96" width="48" height="48" alt="CYZice"></a>&nbsp;
 <a href="https://github.com/ezydong924"><img src="https://github.com/ezydong924.png?size=96" width="48" height="48" alt="ezydong924"></a>&nbsp;
 <a href="https://github.com/x-rush"><img src="https://github.com/x-rush.png?size=96" width="48" height="48" alt="x-rush"></a>&nbsp;
@@ -540,7 +543,7 @@ enabled = false
 
 | 贡献者 | 贡献内容 |
 |---|---|
-| [@NewBeeM4n](https://github.com/NewBeeM4n) | 中继本体和它背后全部的实测数据、Windows 与 macOS 启动脚本、打包工具、文档。 |
+| [@NewBeeM4n](https://github.com/NewBeeM4n) | 中继本体和早期实测数据、Windows 与 macOS 启动脚本、打包工具、文档。 |
 | [@JSVan32](https://github.com/JSVan32) | Linux 启动脚本 —— `scripts/install-linux.sh`、`scripts/uninstall-linux.sh` 和 `.github/workflows/linux.yml`，见 [#1](https://github.com/NewBeeM4n/codex-overload-fix/pull/1)。 |
 | [@BronyaDev](https://github.com/BronyaDev) | 三平台安装脚本现在都在用的那份 `config.toml` 安全编辑器：按字符位置拼接的思路、拒绝规则，以及安装/卸载往返测试，来自[他的 fork](https://github.com/BronyaDev/codex-overload-fix)（`c38c18d4`、`c440a855`）。移植进 `scripts/configure_codex.py` 和 `tests/test_configure_codex.py`，设计原样保留；改动之处列在那个文件开头的说明里。 |
 | [@ZenAlexa](https://github.com/ZenAlexa) | [#2](https://github.com/NewBeeM4n/codex-overload-fix/issues/2) 里那份 Windows 启动边界的报告，附了一个自带完整代码的 kill-on-close Job Object 复现脚本。它找出了一个真 bug：安装器用 `Start-Process` 起看门狗，看门狗因此一直是调用者 job 的成员，安装它的宿主一退出中继就跟着死。现在安装器改走 `Win32_Process.Create`，并且会等端口真的起来；起不来就一个字都不动 `config.toml`。这个场景已经固化成了 `tests/test_configure_codex.py` 里的回归测试。 |
@@ -549,6 +552,9 @@ enabled = false
 | [@lighthouser-agent](https://github.com/lighthouser-agent) | [Fork 中的流处理](https://github.com/lighthouser-agent/codex-overload-fix/blob/c0b0b9dd/relay/sse.py)：参考其保守输出边界、多行 SSE、取消/超时及 Retry-After 处理，完善官方直连路径；未引入第三方服务适配。 |
 | [@yyx0506](https://github.com/yyx0506) | [Fork](https://github.com/yyx0506/codex-overload-fix)，自 `6165ae54` 起：参考正常 JSON 响应处理和图片输出事件覆盖；未引入账号池及网关功能。 |
 | [@ballardmandy69](https://github.com/ballardmandy69) | [Fork](https://github.com/ballardmandy69/codex-overload-fix)，自 `f3b374de` 起：参考 CR/LF、多行 SSE 的增量解析和保守输出分类；未引入替代进程管理器或 Cloudflare 403 重试。 |
+| [@zqhehe](https://github.com/zqhehe) | 反馈桌面端持续收到容量拒绝，并协助核对客户端版本与报错现象。 [#3](https://github.com/NewBeeM4n/codex-overload-fix/issues/3) |
+| [@2310770803](https://github.com/2310770803) | 反馈安装后新会话出现连接中断的现象。 [#6](https://github.com/NewBeeM4n/codex-overload-fix/issues/6) |
+| [@frontend-coderL](https://github.com/frontend-coderL) | 报告任务持续显示运行、约 300 秒后重连的现象，促成断流诊断和可选的空闲超时设置。 [#7](https://github.com/NewBeeM4n/codex-overload-fix/issues/7) |
 | [@CYZice](https://github.com/CYZice) | 在 [#9](https://github.com/NewBeeM4n/codex-overload-fix/issues/9) 提供请求体积对照与 SSE 抓包，定位到大工具回显会提前触发转发，并导致后续过载错误无法被诊断解析器识别。 |
 | [@ezydong924](https://github.com/ezydong924) | 在 [#12](https://github.com/NewBeeM4n/codex-overload-fix/pull/12) 提交缺少响应头时的 SSE 检测、空占位事件处理和流结束诊断。 |
 | [@x-rush](https://github.com/x-rush) | 在 macOS 验证 [#12](https://github.com/NewBeeM4n/codex-overload-fix/pull/12)，提出检查 SSE 帧开头的建议，并在 [#14](https://github.com/NewBeeM4n/codex-overload-fix/pull/14) 修复模型列表的压缩协商。 |

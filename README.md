@@ -8,7 +8,7 @@
 
 <p align="center"><sub>Local only &nbsp; / &nbsp; Python 3.9+ &nbsp; / &nbsp; Windows · macOS · Linux &nbsp; / &nbsp; MIT</sub></p>
 
-<p align="center"><a href="https://github.com/NewBeeM4n/codex-overload-fix/releases/latest"><strong>Download latest release</strong></a> &nbsp; · &nbsp; <a href="https://github.com/NewBeeM4n/codex-overload-fix/releases/download/v1.5.1/codex-overload-fix-skill-1.5.1.zip">Download Skill bundle</a></p>
+<p align="center"><a href="https://github.com/NewBeeM4n/codex-overload-fix/releases/latest"><strong>Download latest release</strong></a> &nbsp; · &nbsp; <a href="https://github.com/NewBeeM4n/codex-overload-fix/releases/download/v1.6.0/codex-overload-fix-skill-1.6.0.zip">Download Skill bundle</a></p>
 
 <p align="center"><a href="#quick-start">Quick start</a> · <a href="#use-through-a-skill">Install as a Skill</a> · <a href="#optional-local-dashboard">Dashboard</a> · <a href="#contributors">Contributors</a></p>
 
@@ -24,7 +24,7 @@
 
 In [#13](https://github.com/NewBeeM4n/codex-overload-fix/issues/13), the upstream returned HTTP 200 without a `Content-Type`. The relay now checks the opening bytes for SSE frames and can detect explicit overloads before output. It never replays a request on EOF alone or after output begins.
 
-**A detected overload can still end after one attempt.** A 319-second wait exceeds the default 300-second budget. See [retry timing and log examples](docs/silent-overload-streams.md). Model catalog requests can also use client-supported compression to reduce download size. These changes are absent from v1.5.1.
+**A detected overload can still end after one attempt.** A 319-second wait exceeds the default 300-second budget. See [retry timing and log examples](docs/silent-overload-streams.md). Model catalog requests can also use client-supported compression to reduce download size. Both changes ship in v1.6.0.
 
 ## Update · November 30, 2026: large tool echoes
 
@@ -165,7 +165,7 @@ Two Linux-specific notes:
 <details>
 <summary><strong>Configuration, uninstall, proxy and manual startup</strong></summary>
 
-### Upgrade to v1.5.1 — restore existing OpenAI chats
+### Upgrade to v1.6.0 — restore existing OpenAI chats
 
 Download and extract the **new release**, open a terminal in its project directory, then run the matching pair below. Skill users run these from the new bundle's `runtime/` directory. Run the uninstall step **before replacing or deleting the old installation directory**, since its service still depends on that path. Do not use `--purge` / `-Purge` when upgrading.
 
@@ -262,7 +262,7 @@ python3 relay/relay.py --port 8787 --log relay.log --max-attempts 30 --backoff-b
 
 ## Use through a Skill
 
-Download the free MIT-licensed `codex-overload-fix-skill-1.5.1.zip` from [v1.5.1](https://github.com/NewBeeM4n/codex-overload-fix/releases/tag/v1.5.1). It includes the Skill and complete runtime; no separate clone is needed.
+Download the free MIT-licensed `codex-overload-fix-skill-1.6.0.zip` from [v1.6.0](https://github.com/NewBeeM4n/codex-overload-fix/releases/tag/v1.6.0). It includes the Skill and complete runtime; no separate clone is needed.
 
 1. Extract the ZIP and keep the entire `codex-overload-fix` folder, including `runtime/`.
 2. Install the folder with your agent's local Skill installation mechanism. For clients supporting project skills in `.agents/skills`, place it at `.agents/skills/codex-overload-fix/`. Other clients may use different paths; follow their current documentation and refresh the agent.
@@ -271,7 +271,7 @@ Download the free MIT-licensed `codex-overload-fix-skill-1.5.1.zip` from [v1.5.1
 
 Installing the Skill makes instructions and runtime files available; it does not start a service or modify Codex configuration. Execution requires a local agent, Python 3.9+, and authorization to install. Other agents can help configure Codex; loading this Skill does not reroute their own model traffic. A cloud-only chat cannot install a service on your computer.
 
-Source: [SKILL.md](skills/codex-overload-fix/SKILL.md). Distribute the complete ZIP, not SKILL.md alone. Keep its installed location stable while the relay uses it; uninstall the relay before moving or deleting the Skill. Build with `python tools/make_skill_release.py v1.5.1 --out codex-overload-fix-skill-1.5.1.zip`. See the [official Skill documentation](https://developers.openai.com/codex/skills) for client-specific discovery rules.
+Source: [SKILL.md](skills/codex-overload-fix/SKILL.md). Distribute the complete ZIP, not SKILL.md alone. Keep its installed location stable while the relay uses it; uninstall the relay before moving or deleting the Skill. Build with `python tools/make_skill_release.py v1.6.0 --out codex-overload-fix-skill-1.6.0.zip`. See the [official Skill documentation](https://developers.openai.com/codex/skills) for client-specific discovery rules.
 
 <br>
 
@@ -529,6 +529,9 @@ Shedding load is the right mechanism — a server-side queue at this scale turns
 <a href="https://github.com/lighthouser-agent"><img src="https://github.com/lighthouser-agent.png?size=96" width="48" height="48" alt="lighthouser-agent"></a>&nbsp;
 <a href="https://github.com/yyx0506"><img src="https://github.com/yyx0506.png?size=96" width="48" height="48" alt="yyx0506"></a>&nbsp;
 <a href="https://github.com/ballardmandy69"><img src="https://github.com/ballardmandy69.png?size=96" width="48" height="48" alt="ballardmandy69"></a>&nbsp;
+<a href="https://github.com/zqhehe"><img src="https://github.com/zqhehe.png?size=96" width="48" height="48" alt="zqhehe"></a>&nbsp;
+<a href="https://github.com/2310770803"><img src="https://github.com/2310770803.png?size=96" width="48" height="48" alt="2310770803"></a>&nbsp;
+<a href="https://github.com/frontend-coderL"><img src="https://github.com/frontend-coderL.png?size=96" width="48" height="48" alt="frontend-coderL"></a>&nbsp;
 <a href="https://github.com/CYZice"><img src="https://github.com/CYZice.png?size=96" width="48" height="48" alt="CYZice"></a>&nbsp;
 <a href="https://github.com/ezydong924"><img src="https://github.com/ezydong924.png?size=96" width="48" height="48" alt="ezydong924"></a>&nbsp;
 <a href="https://github.com/x-rush"><img src="https://github.com/x-rush.png?size=96" width="48" height="48" alt="x-rush"></a>&nbsp;
@@ -540,7 +543,7 @@ Shedding load is the right mechanism — a server-side queue at this scale turns
 
 | contributor | contribution |
 |---|---|
-| [@NewBeeM4n](https://github.com/NewBeeM4n) | The relay and every measurement behind it, the Windows and macOS launchers, the release tooling, the documentation. |
+| [@NewBeeM4n](https://github.com/NewBeeM4n) | The relay and the original measurements, the Windows and macOS launchers, the release tooling, the documentation. |
 | [@JSVan32](https://github.com/JSVan32) | The Linux launcher — `scripts/install-linux.sh`, `scripts/uninstall-linux.sh` and `.github/workflows/linux.yml` — in [#1](https://github.com/NewBeeM4n/codex-overload-fix/pull/1). |
 | [@BronyaDev](https://github.com/BronyaDev) | The safe editor for `config.toml` that all three installers now use: the span-splicing approach, the refusal rules and the install/remove round-trip tests, from [his fork](https://github.com/BronyaDev/codex-overload-fix) (`c38c18d4`, `c440a855`). Ported into `scripts/configure_codex.py` and `tests/test_configure_codex.py` with his design intact; what changed is listed in that file's header. |
 | [@ZenAlexa](https://github.com/ZenAlexa) | The Windows startup-boundary report in [#2](https://github.com/NewBeeM4n/codex-overload-fix/issues/2), with a self-contained kill-on-close Job Object reproduction. It found a real bug: the installer started the watchdog with `Start-Process`, so it stayed a member of the caller's job and the relay died with the installing host. The installer now launches through `Win32_Process.Create`, waits for the port, and leaves `config.toml` alone if it never comes up; the scenario is a regression test in `tests/test_configure_codex.py`. |
@@ -549,6 +552,9 @@ Shedding load is the right mechanism — a server-side queue at this scale turns
 | [@lighthouser-agent](https://github.com/lighthouser-agent) | The [fork's stream handling](https://github.com/lighthouser-agent/codex-overload-fix/blob/c0b0b9dd/relay/sse.py): conservative output boundaries, multiline SSE, cancellation/deadline handling and Retry-After informed the direct-endpoint reliability update. Third-party service adaptation was excluded. |
 | [@yyx0506](https://github.com/yyx0506) | The [fork](https://github.com/yyx0506/codex-overload-fix), starting at `6165ae54`: normal JSON response handling and image-output event coverage informed the direct-endpoint fixes. Account-pool and gateway features were excluded. |
 | [@ballardmandy69](https://github.com/ballardmandy69) | The [fork](https://github.com/ballardmandy69/codex-overload-fix), starting at `f3b374de`: incremental CR/LF/multiline SSE framing and conservative output classification. Alternative supervisors and Cloudflare 403 retries were excluded. |
+| [@zqhehe](https://github.com/zqhehe) | Reported repeated desktop capacity errors and helped clarify the client version and symptoms. [#3](https://github.com/NewBeeM4n/codex-overload-fix/issues/3) |
+| [@2310770803](https://github.com/2310770803) | Reported disconnects in new conversations after installation. [#6](https://github.com/NewBeeM4n/codex-overload-fix/issues/6) |
+| [@frontend-coderL](https://github.com/frontend-coderL) | Reported turns that appeared to run for about 300 seconds before reconnecting, prompting stall diagnostics and the optional stream idle timeout. [#7](https://github.com/NewBeeM4n/codex-overload-fix/issues/7) |
 | [@CYZice](https://github.com/CYZice) | Provided request size comparisons and an SSE trace in [#9](https://github.com/NewBeeM4n/codex-overload-fix/issues/9), identifying how large tool echoes triggered early forwarding and prevented diagnostics from seeing subsequent overload errors. |
 | [@ezydong924](https://github.com/ezydong924) | Contributed SSE detection for missing media types, empty placeholder handling and terminal diagnostics in [#12](https://github.com/NewBeeM4n/codex-overload-fix/pull/12). |
 | [@x-rush](https://github.com/x-rush) | Tested [#12](https://github.com/NewBeeM4n/codex-overload-fix/pull/12) on macOS, suggested checking the SSE frame prefix and fixed model catalog compression in [#14](https://github.com/NewBeeM4n/codex-overload-fix/pull/14). |
