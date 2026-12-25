@@ -50,31 +50,33 @@ def metrics(path, minutes=60, now=None):
         if not cutoff <= stamp <= now:
             continue
         message = match[2]
-        category = None
+        categories = []
         request = REQUEST.match(message)
         if request:
             sizes["request_bytes_max"] = max(sizes["request_bytes_max"], int(request[2]))
             tools = re.search(r"\btools=(\d+)B/\d+", message)
             if tools:
                 sizes["tools_bytes_max"] = max(sizes["tools_bytes_max"], int(tools[1]))
-            category = 'requests'
+            categories.append('requests')
         else:
             result = RESULT.match(message)
             if result:
                 detail = result[3]
-                if detail.startswith('retryable ('):
-                    category = 'retries'
-                elif detail == 'ok, streaming':
-                    category = 'started'
+                # A refusal can exhaust the budget before the next attempt.
+                # Each attempt logs one outcome, including the successful retry.
+                if result[2] != '1':
+                    categories.append('retries')
+                if detail == 'ok, streaming':
+                    categories.append('started')
                 elif re.fullmatch(r'upstream [45]\d\d, passthrough(?: \([^\r\n]*\))?', detail):
-                    category = 'http_errors'
+                    categories.append('http_errors')
             elif re.match(r'^\[\d+\] giving up after \d+ attempts$', message):
-                category = 'exhausted'
+                categories.append('exhausted')
             elif re.match(r'^\[\d+\] abandoning retries after \d+ attempts \(client gone\)$', message):
-                category = 'cancelled'
+                categories.append('cancelled')
         if re.match(r"^\[\d+\] prelude_cap_hit ", message):
             streams["prelude_cap_hit"] += 1
-        elif re.match(r"^\[\d+\] stream ended: ", message):
+        elif re.match(r"^\[\d+\] stream ended: ", message) and "; sse=no;" not in message:
             if "; terminal=response.completed;" in message:
                 streams["completed"] += 1
             elif any("; terminal=" + kind + ";" in message for kind in
@@ -82,7 +84,7 @@ def metrics(path, minutes=60, now=None):
                 streams["failed"] += 1
             else:
                 streams["interrupted"] += 1
-        if category:
+        for category in categories:
             counts[category] += 1
             bucket = stamp.strftime('%H:%M')
             buckets.setdefault(bucket, Counter())[category] += 1

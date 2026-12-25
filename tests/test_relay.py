@@ -1,6 +1,7 @@
 """Isolated HTTP tests for retry, streaming, privacy and local identity."""
 import argparse
 import contextlib
+import gzip
 import hashlib
 import http.client
 import importlib.util
@@ -34,19 +35,35 @@ class MockUpstream(BaseHTTPRequestHandler):
     queued = []
     calls = 0
     retry_delay = '0'
+    last_headers = {}
+    get_body = b'{}'
+    get_headers = {}
 
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        type(self).last_headers = dict(self.headers)
+        body = type(self).get_body
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        for key, value in type(self).get_headers.items():
+            self.send_header(key, value)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
         self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        type(self).last_headers = dict(self.headers)
         type(self).calls += 1
         status, content_type, payload = type(self).queued.pop(0)
         if callable(payload):
             payload(self)
             return
         self.send_response(status)
-        self.send_header('Content-Type', content_type)
+        if content_type is not None:
+            self.send_header('Content-Type', content_type)
         self.send_header('Retry-After', type(self).retry_delay)
         self.send_header('Content-Length', str(len(payload)))
         self.end_headers()
@@ -92,11 +109,15 @@ class RelayTests(unittest.TestCase):
         MockUpstream.calls = 0
         MockUpstream.retry_delay = '0'
         MockUpstream.queued = []
+        MockUpstream.last_headers = {}
+        MockUpstream.get_body = b'{}'
+        MockUpstream.get_headers = {}
         relay.ARGS = types.SimpleNamespace(
             upstream_host='127.0.0.1', upstream_port=self.upstream.server_port,
             upstream_scheme='http', upstream_prefix='', proxy=None, log='',
             total_budget=3, max_attempts=1, timeout=2, commit_deadline=2,
-            backoff_max=0, backoff_base=0, identity_key=b'', relay_digest='')
+            backoff_max=0, backoff_base=0, identity_key=b'', relay_digest='',
+            retry_after_cap=None)
 
     def request(self):
         conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=5)
@@ -106,6 +127,35 @@ class RelayTests(unittest.TestCase):
         conn.close()
         return result
 
+    def test_non_responses_request_passes_accept_encoding_through(self):
+        payload = gzip.compress(b'{"models": []}')
+        MockUpstream.get_body = payload
+        MockUpstream.get_headers = {'Content-Encoding': 'gzip'}
+        conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=5)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            conn.request('GET', '/backend-api/codex/models?client_version=PRIVATE',
+                         headers={'Accept-Encoding': 'gzip, br'})
+            resp = conn.getresponse()
+            headers = dict(resp.getheaders())
+            body = resp.read()
+        self.assertNotIn('PRIVATE', output.getvalue())
+        conn.close()
+        self.assertEqual(MockUpstream.last_headers.get('Accept-Encoding'), 'gzip, br')
+        self.assertEqual(headers.get('Content-Encoding'), 'gzip')
+        self.assertEqual(body, payload)
+
+    def test_responses_request_still_forces_identity(self):
+        ok = event({'type': 'response.output_text.delta', 'delta': 'test'})
+        MockUpstream.queued = [(200, 'text/event-stream', ok)]
+        conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=5)
+        conn.request('POST', '/responses', b'{}', headers={'Accept-Encoding': 'gzip'})
+        resp = conn.getresponse()
+        status, body = resp.status, resp.read()
+        conn.close()
+        self.assertEqual((status, body), (200, ok))
+        self.assertEqual(MockUpstream.last_headers.get('Accept-Encoding'), 'identity')
+
     def test_retries_overload_before_output(self):
         overload = event({'type': 'error', 'error': {'code': 'server_is_overloaded'}})
         ok = event({'type': 'response.output_text.delta', 'delta': 'test'})
@@ -113,6 +163,209 @@ class RelayTests(unittest.TestCase):
         relay.ARGS.max_attempts = 2
         status, _, body = self.request()
         self.assertEqual((status, body, MockUpstream.calls), (200, ok, 2))
+
+    def test_empty_content_type_hidden_failure_is_retried(self):
+        # Issue #13: 200, missing or blank Content-Type, setup, then refusal.
+        setup = b''.join(event({'type': 'response.' + stage})
+                         for stage in ('created', 'in_progress', 'metadata'))
+        overload = event({'type': 'error', 'error': {'code': 'server_is_overloaded'}})
+        ok = event({'type': 'response.completed'})
+        for ctype in (None, '', '   '):
+            with self.subTest(ctype=ctype):
+                MockUpstream.calls = 0
+                MockUpstream.queued = [(200, ctype, setup + overload), (200, ctype, ok)]
+                relay.ARGS.max_attempts = 2
+                status, headers, body = self.request()
+                self.assertEqual((status, body, MockUpstream.calls), (200, ok, 2))
+                self.assertEqual(headers['Content-Type'], 'text/event-stream')
+
+    def test_compressed_headerless_response_is_not_inspected(self):
+        payload = gzip.compress(event({'type': 'error', 'error': {'code': 'server_is_overloaded'}}))
+
+        def compressed(handler):
+            handler.send_response(200)
+            handler.send_header('Content-Encoding', 'gzip')
+            handler.send_header('Content-Length', str(len(payload)))
+            handler.end_headers()
+            handler.wfile.write(payload)
+
+        MockUpstream.queued = [(200, None, compressed)]
+        relay.ARGS.max_attempts = 2
+        status, headers, body = self.request()
+        self.assertEqual((status, body, MockUpstream.calls), (200, payload, 1))
+        self.assertEqual(headers['Content-Encoding'], 'gzip')
+        self.assertNotIn('Content-Type', headers)
+
+    def test_ambiguous_eof_is_never_replayed(self):
+        setup = event({'type': 'response.created'})
+        for ctype, first in ((None, b''), ('', setup), ('text/event-stream', setup),
+                             (None, setup + b'data: {"type":"response.output_text.delta"')):
+            with self.subTest(ctype=ctype, first=first):
+                MockUpstream.calls = 0
+                MockUpstream.queued = [(200, ctype, first), (200, ctype, event({'type': 'response.completed'}))]
+                relay.ARGS.max_attempts = 2
+                status, headers, body = self.request()
+                self.assertEqual(MockUpstream.calls, 1)
+                if not first:
+                    self.assertEqual((status, body), (200, b''))
+                    self.assertNotIn('Content-Type', headers)
+                else:
+                    self.assertEqual(status, 502)
+                    self.assertIn(b'ended before output', body)
+
+    def test_output_inside_setup_or_failure_never_replayed(self):
+        error = {'code': 'server_is_overloaded'}
+        overload = event({'type': 'error', 'error': error})
+        added = 'response.output_item.added'
+        examples = [
+            {'type': 'response.content_part.added', 'part': {'type': 'output_text', 'text': 'visible'}},
+            {'type': 'response.content_part.added', 'part': {'type': 'image', 'url': 'image'}},
+            {'type': 'response.reasoning_summary_part.added', 'part': {'type': 'summary_text', 'text': 'summary'}},
+            {'type': added, 'item': {'type': 'message', 'role': 'assistant', 'content': [], 'tool_calls': [{}]}},
+            {'type': added, 'item': {'type': 'reasoning', 'summary': [{'text': 'summary'}]}},
+            {'type': added, 'item': {'type': 'reasoning', 'encrypted_content': 'opaque'}},
+            {'type': 'response.failed', 'response': {'error': error, 'output': [{'type': 'function_call'}]}},
+        ]
+        for example in examples:
+            with self.subTest(example=example):
+                payload = event(example) + overload
+                MockUpstream.calls = 0
+                MockUpstream.queued = [(200, None, payload), (200, None, b'unexpected')]
+                relay.ARGS.max_attempts = 2
+                self.assertEqual(self.request()[2], payload)
+                self.assertEqual(MockUpstream.calls, 1)
+
+    def test_bom_does_not_hide_first_output(self):
+        payload = (b'\xef\xbb\xbf' + event({'type': 'response.output_text.delta', 'delta': 'visible'})
+                   + event({'type': 'error', 'error': {'code': 'server_is_overloaded'}}))
+        MockUpstream.queued = [(200, None, payload), (200, None, b'unexpected')]
+        relay.ARGS.max_attempts = 2
+        self.assertEqual(self.request()[2], payload)
+        self.assertEqual(MockUpstream.calls, 1)
+        for prefix in (b'\xef', b'\xef\xbb'):
+            self.assertIsNone(relay.looks_like_sse_start(prefix))
+
+    def test_empty_content_type_with_output_is_not_replayed(self):
+        payload = event({'type': 'response.output_text.delta', 'delta': 'test'})
+        MockUpstream.queued = [(200, '', payload)]
+        relay.ARGS.max_attempts = 3
+        self.assertEqual(self.request()[2], payload)
+        self.assertEqual(MockUpstream.calls, 1)
+
+    def test_empty_content_type_non_sse_body_is_forwarded_untouched(self):
+        # Frame guard (suggested by x-rush on PR #11): a header-less body that
+        # does not open with an SSE frame is not held for inspection or
+        # replayed, even when it mentions an overload code.
+        payload = b'{"error": {"code": "server_is_overloaded"}}'
+        MockUpstream.queued = [(200, '', payload)]
+        relay.ARGS.max_attempts = 3
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status, _, body = self.request()
+        self.assertEqual((status, body, MockUpstream.calls), (200, payload, 1))
+        self.assertIn('terminal=none; sse=no;', output.getvalue())
+
+    def test_empty_content_type_stream_logs_completion_terminal(self):
+        payload = event({'type': 'response.completed'})
+        MockUpstream.queued = [(200, '', payload)]
+        relay.ARGS.max_attempts = 3
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status, _, body = self.request()
+        self.assertEqual((status, body, MockUpstream.calls), (200, payload, 1))
+        self.assertIn('stream ended: eof; terminal=response.completed', output.getvalue())
+
+    def test_empty_content_type_post_commit_overload_logs_code(self):
+        delta = event({'type': 'response.output_text.delta', 'delta': 'test'})
+        overload = event({'type': 'error', 'error': {'code': 'server_is_overloaded'}})
+        payload = delta + overload
+        MockUpstream.queued = [(200, '', payload)]
+        relay.ARGS.max_attempts = 3
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status, _, body = self.request()
+        self.assertEqual((status, body, MockUpstream.calls), (200, payload, 1))
+        self.assertIn('terminal=error', output.getvalue())
+        self.assertIn('code=server_is_overloaded', output.getvalue())
+
+    def test_looks_like_sse_start(self):
+        self.assertTrue(relay.looks_like_sse_start(b'data: {"type": "x"}\n\n'))
+        self.assertTrue(relay.looks_like_sse_start(b'event: message\ndata: {}\n\n'))
+        self.assertTrue(relay.looks_like_sse_start(b': keep-alive\n\ndata: {}\n\n'))
+        self.assertTrue(relay.looks_like_sse_start(b'\xef\xbb\xbfdata: {}\n\n'))
+        self.assertFalse(relay.looks_like_sse_start(b'{"error": {}}'))
+        self.assertFalse(relay.looks_like_sse_start(b'<html>nope</html>'))
+        self.assertIsNone(relay.looks_like_sse_start(b'da'))
+        self.assertIsNone(relay.looks_like_sse_start(b''))
+
+    def test_placeholder_output_events_do_not_commit_before_output(self):
+        placeholders = (
+            event({'type': 'response.output_item.added', 'item': {
+                'id': 'msg_1', 'type': 'message', 'role': 'assistant',
+                'status': 'in_progress', 'content': [],
+                'phase': 'commentary', 'end_turn': False}}),
+            event({'type': 'response.output_item.added', 'item': {
+                'id': 'rs_1', 'type': 'reasoning', 'summary': []}}),
+            event({'type': 'response.content_part.added',
+                   'part': {'type': 'output_text', 'text': ''}}),
+            event({'type': 'response.reasoning_summary_part.added',
+                   'part': {'type': 'summary_text', 'text': ''}}),
+        )
+        ok = event({'type': 'response.output_text.delta', 'delta': 'test'})
+        for placeholder in placeholders:
+            with self.subTest(placeholder=placeholder):
+                MockUpstream.calls = 0
+                refusal = event({'type': 'error', 'error': {'code': 'server_is_overloaded'}})
+                MockUpstream.queued = [(200, 'text/event-stream', placeholder + refusal),
+                                       (200, 'text/event-stream', ok)]
+                relay.ARGS.max_attempts = 2
+                self.assertEqual(self.request()[2], ok)
+                self.assertEqual(MockUpstream.calls, 2)
+
+    def test_retry_after_hint_is_capped_only_when_opted_in(self):
+        overload = event({'type': 'error', 'error': {
+            'code': 'server_is_overloaded', 'headers': {'retry-after': '319'}}})
+        ok = event({'type': 'response.output_text.delta', 'delta': 'test'})
+        MockUpstream.queued = [(200, 'text/event-stream', overload),
+                               (200, 'text/event-stream', ok)]
+        relay.ARGS.max_attempts = 2
+        relay.ARGS.retry_after_cap = 0.2
+        started = time.monotonic()
+        self.assertEqual(self.request()[2], ok)
+        self.assertEqual(MockUpstream.calls, 2)
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_opt_in_cap_does_not_shorten_http_retry_after(self):
+        relay.ARGS.max_attempts = 2
+        relay.ARGS.total_budget = 0.25
+        relay.ARGS.retry_after_cap = 0.01
+        MockUpstream.retry_delay = '319'
+        MockUpstream.queued = [(429, 'application/json', b'{}'), (200, None, b'unexpected')]
+        self.assertEqual(self.request()[0], 429)
+        self.assertEqual(MockUpstream.calls, 1)
+
+    def test_retry_after_hint_is_honoured_by_default(self):
+        # Default (no --retry-after-cap): a hint longer than the remaining
+        # budget is respected, not shortened; the relay waits out the budget
+        # and gives up without an early retry (issue #9 preference).
+        overload = event({'type': 'error', 'error': {
+            'code': 'server_is_overloaded', 'headers': {'retry-after': '319'}}})
+        ok = event({'type': 'response.output_text.delta', 'delta': 'test'})
+        MockUpstream.queued = [(200, None, overload), (200, None, ok)]
+        relay.ARGS.max_attempts = 5
+        relay.ARGS.total_budget = 0.5
+        self.assertIsNone(relay.ARGS.retry_after_cap)
+        output = io.StringIO()
+        started = time.monotonic()
+        with contextlib.redirect_stdout(output):
+            status, headers, body = self.request()
+        elapsed = time.monotonic() - started
+        self.assertEqual((status, body, MockUpstream.calls), (200, overload, 1))
+        self.assertEqual(headers['Content-Type'], 'text/event-stream')
+        self.assertIn('retry_after=319s', output.getvalue())
+        self.assertIn('exceeds remaining budget', output.getvalue())
+        self.assertGreaterEqual(elapsed, 0.4)
+        self.assertLess(elapsed, 2)
 
     def test_large_lifecycle_echo_can_retry_before_output(self):
         setup = event({'type': 'response.created', 'response': {'output': [], 'tools': 'x' * 817000}})
@@ -143,7 +396,7 @@ class RelayTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             self.assertEqual(self.request()[2], setup + refused)
         self.assertEqual(MockUpstream.calls, 1)
-        self.assertIn('prelude_cap_hit limit=262144B', output.getvalue())
+        self.assertEqual(output.getvalue().count('prelude_cap_hit limit=262144B'), 1)
         self.assertIn('terminal=response.failed', output.getvalue())
         self.assertIn('code=server_is_overloaded; retry_after=355s; skipped_events=1', output.getvalue())
         self.assertNotIn('PRIVATE', output.getvalue())
