@@ -20,16 +20,11 @@
 
 <br>
 
-## 2026 年 12 月进展：静默满载流（空 Content-Type）
+## 2026 年 12 月更新 · 识别缺少响应头的过载错误
 
-有些被丢弃的 `/responses` 请求会以 **HTTP 200、空 `Content-Type`** 的形态到达：正文
-只有一段占位事件前导，随后要么是内嵌的 `server_is_overloaded` 事件，要么直接静默
-断开——旧中继会把这条死流原样转发，Codex 自己的重连耗尽后弹出容量报错。现在中继会
-在帧头护栏下把空 content type 按 SSE 解析（仅当正文确实以 SSE 帧开头；护栏由
-@x-rush 提出），占位事件不再被当作真实输出，输出前到达的 early EOF 可以重试。新增
-可选参数 `--retry-after-cap 秒数` 可限制过长的 `Retry-After` 提示（实测 319–369 秒）；
-它**默认关闭**，不显式开启时提示照单全收。现象、证据与取舍见
-[静默满载流](docs/silent-overload-streams.zh-CN.md)。
+在 [#13](https://github.com/NewBeeM4n/codex-overload-fix/issues/13) 中，上游返回 HTTP 200，却没有提供 `Content-Type`。中继现在会检查正文开头，识别 SSE 流里的明确过载错误。已经有输出或仅发生断流时，中继不会重发请求。
+
+**识别到过载后，仍可能只尝试一次。** 例如，上游建议等 319 秒，默认总预算只有 300 秒。详见[等待时间与日志排查](docs/silent-overload-streams.zh-CN.md)。本次更新还允许模型列表按客户端支持的格式压缩传输，减少刷新时的下载量。以上改动尚未包含在 v1.5.1 中。
 
 ## 2026 年 11 月 30 日进展：大工具回显处理
 
@@ -533,7 +528,11 @@ enabled = false
 <a href="https://github.com/jdp22"><img src="https://github.com/jdp22.png?size=96" width="48" height="48" alt="jdp22"></a>&nbsp;
 <a href="https://github.com/lighthouser-agent"><img src="https://github.com/lighthouser-agent.png?size=96" width="48" height="48" alt="lighthouser-agent"></a>&nbsp;
 <a href="https://github.com/yyx0506"><img src="https://github.com/yyx0506.png?size=96" width="48" height="48" alt="yyx0506"></a>&nbsp;
-<a href="https://github.com/ballardmandy69"><img src="https://github.com/ballardmandy69.png?size=96" width="48" height="48" alt="ballardmandy69"></a>
+<a href="https://github.com/ballardmandy69"><img src="https://github.com/ballardmandy69.png?size=96" width="48" height="48" alt="ballardmandy69"></a>&nbsp;
+<a href="https://github.com/CYZice"><img src="https://github.com/CYZice.png?size=96" width="48" height="48" alt="CYZice"></a>&nbsp;
+<a href="https://github.com/ezydong924"><img src="https://github.com/ezydong924.png?size=96" width="48" height="48" alt="ezydong924"></a>&nbsp;
+<a href="https://github.com/x-rush"><img src="https://github.com/x-rush.png?size=96" width="48" height="48" alt="x-rush"></a>&nbsp;
+<a href="https://github.com/duserqq"><img src="https://github.com/duserqq.png?size=96" width="48" height="48" alt="duserqq"></a>
 </p>
 
 <details>
@@ -551,6 +550,9 @@ enabled = false
 | [@yyx0506](https://github.com/yyx0506) | [Fork](https://github.com/yyx0506/codex-overload-fix)，自 `6165ae54` 起：参考正常 JSON 响应处理和图片输出事件覆盖；未引入账号池及网关功能。 |
 | [@ballardmandy69](https://github.com/ballardmandy69) | [Fork](https://github.com/ballardmandy69/codex-overload-fix)，自 `f3b374de` 起：参考 CR/LF、多行 SSE 的增量解析和保守输出分类；未引入替代进程管理器或 Cloudflare 403 重试。 |
 | [@CYZice](https://github.com/CYZice) | 在 [#9](https://github.com/NewBeeM4n/codex-overload-fix/issues/9) 提供请求体积对照与 SSE 抓包，定位到大工具回显会提前触发转发，并导致后续过载错误无法被诊断解析器识别。 |
+| [@ezydong924](https://github.com/ezydong924) | 在 [#12](https://github.com/NewBeeM4n/codex-overload-fix/pull/12) 提交缺少响应头时的 SSE 检测、空占位事件处理和流结束诊断。 |
+| [@x-rush](https://github.com/x-rush) | 在 macOS 验证 [#12](https://github.com/NewBeeM4n/codex-overload-fix/pull/12)，提出检查 SSE 帧开头的建议，并在 [#14](https://github.com/NewBeeM4n/codex-overload-fix/pull/14) 修复模型列表的压缩协商。 |
+| [@duserqq](https://github.com/duserqq) | 在 [#13](https://github.com/NewBeeM4n/codex-overload-fix/issues/13) 提供 Ubuntu 日志，指出缺少响应头和 319 秒等待时间两个问题。 |
 
 </details>
 

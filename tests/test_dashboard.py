@@ -43,12 +43,16 @@ class DashboardTests(unittest.TestCase):
                 '[11] stream ended: eof; terminal=none; forwarded=4B;',
                 '[12] stream ended: eof; terminal=response.completed; forwarded=3B;',
                 '[13] attempt 1: upstream 504, passthrough (upstream idle timeout)',
+                '[14] attempt 1: retryable (overload) retry_after=319s',
+                '[14] giving up after 1 attempts',
+                '[15] stream ended: eof; terminal=none; sse=no; forwarded=42B;',
             ]
             path.write_text('\n'.join('2026-11-30 12:00:00 ' + m for m in messages), encoding='utf8')
             result = dashboard.metrics(path, now=datetime(2026, 11, 30, 12, 1))
             self.assertEqual(result['sizes'], dict(request_bytes_max=511195, tools_bytes_max=299492))
             self.assertEqual(result['streams'], dict(completed=1, failed=1, interrupted=1, prelude_cap_hit=1))
             self.assertEqual(result['counts']['http_errors'], 1)
+            self.assertEqual(result['counts']['retries'], 0)
             self.assertNotIn('PRIVATE', json.dumps(result))
 
     def test_foreign_origin_and_host_rejected_and_raw_log_route_absent(self):

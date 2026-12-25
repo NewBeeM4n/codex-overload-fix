@@ -20,19 +20,11 @@
 
 <br>
 
-## Update · December 2026: silent overload streams (empty Content-Type)
+## December 2026 update · Overloads in streams without a media type
 
-Some dropped `/responses` requests arrive as **HTTP 200 with an empty `Content-Type`**,
-a prelude of placeholder events, and then either an embedded `server_is_overloaded`
-event or a silent close — the relay forwarded the dead stream and Codex surfaced the
-capacity error after its own reconnects. The relay now parses an empty content type as
-SSE behind a frame guard (only when the body actually opens with an SSE frame; guard
-suggested by @x-rush), defers placeholder events instead of treating them as output,
-and retries an early EOF that arrives before any output. A new opt-in
-`--retry-after-cap SECONDS` can bound very long `Retry-After` hints (319-369 s observed);
-it is **off by default**, so hints are honoured as-is unless you explicitly opt in.
-See [silent overload streams](docs/silent-overload-streams.md) for symptoms, evidence
-and tradeoffs.
+In [#13](https://github.com/NewBeeM4n/codex-overload-fix/issues/13), the upstream returned HTTP 200 without a `Content-Type`. The relay now checks the opening bytes for SSE frames and can detect explicit overloads before output. It never replays a request on EOF alone or after output begins.
+
+**A detected overload can still end after one attempt.** A 319-second wait exceeds the default 300-second budget. See [retry timing and log examples](docs/silent-overload-streams.md). Model catalog requests can also use client-supported compression to reduce download size. These changes are absent from v1.5.1.
 
 ## Update · November 30, 2026: large tool echoes
 
@@ -536,7 +528,11 @@ Shedding load is the right mechanism — a server-side queue at this scale turns
 <a href="https://github.com/jdp22"><img src="https://github.com/jdp22.png?size=96" width="48" height="48" alt="jdp22"></a>&nbsp;
 <a href="https://github.com/lighthouser-agent"><img src="https://github.com/lighthouser-agent.png?size=96" width="48" height="48" alt="lighthouser-agent"></a>&nbsp;
 <a href="https://github.com/yyx0506"><img src="https://github.com/yyx0506.png?size=96" width="48" height="48" alt="yyx0506"></a>&nbsp;
-<a href="https://github.com/ballardmandy69"><img src="https://github.com/ballardmandy69.png?size=96" width="48" height="48" alt="ballardmandy69"></a>
+<a href="https://github.com/ballardmandy69"><img src="https://github.com/ballardmandy69.png?size=96" width="48" height="48" alt="ballardmandy69"></a>&nbsp;
+<a href="https://github.com/CYZice"><img src="https://github.com/CYZice.png?size=96" width="48" height="48" alt="CYZice"></a>&nbsp;
+<a href="https://github.com/ezydong924"><img src="https://github.com/ezydong924.png?size=96" width="48" height="48" alt="ezydong924"></a>&nbsp;
+<a href="https://github.com/x-rush"><img src="https://github.com/x-rush.png?size=96" width="48" height="48" alt="x-rush"></a>&nbsp;
+<a href="https://github.com/duserqq"><img src="https://github.com/duserqq.png?size=96" width="48" height="48" alt="duserqq"></a>
 </p>
 
 <details>
@@ -554,6 +550,9 @@ Shedding load is the right mechanism — a server-side queue at this scale turns
 | [@yyx0506](https://github.com/yyx0506) | The [fork](https://github.com/yyx0506/codex-overload-fix), starting at `6165ae54`: normal JSON response handling and image-output event coverage informed the direct-endpoint fixes. Account-pool and gateway features were excluded. |
 | [@ballardmandy69](https://github.com/ballardmandy69) | The [fork](https://github.com/ballardmandy69/codex-overload-fix), starting at `f3b374de`: incremental CR/LF/multiline SSE framing and conservative output classification. Alternative supervisors and Cloudflare 403 retries were excluded. |
 | [@CYZice](https://github.com/CYZice) | Provided request size comparisons and an SSE trace in [#9](https://github.com/NewBeeM4n/codex-overload-fix/issues/9), identifying how large tool echoes triggered early forwarding and prevented diagnostics from seeing subsequent overload errors. |
+| [@ezydong924](https://github.com/ezydong924) | Contributed SSE detection for missing media types, empty placeholder handling and terminal diagnostics in [#12](https://github.com/NewBeeM4n/codex-overload-fix/pull/12). |
+| [@x-rush](https://github.com/x-rush) | Tested [#12](https://github.com/NewBeeM4n/codex-overload-fix/pull/12) on macOS, suggested checking the SSE frame prefix and fixed model catalog compression in [#14](https://github.com/NewBeeM4n/codex-overload-fix/pull/14). |
+| [@duserqq](https://github.com/duserqq) | Reported the missing media type and 319-second delay on Ubuntu in [#13](https://github.com/NewBeeM4n/codex-overload-fix/issues/13). |
 
 </details>
 

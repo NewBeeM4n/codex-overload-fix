@@ -82,6 +82,7 @@ class SSEFrames:
         self.line = bytearray()
         self.data = []
         self.after_cr = False
+        self.first_line = True
 
     def feed(self, chunk):
         for char in chunk:
@@ -91,6 +92,9 @@ class SSEFrames:
                     continue
             if char in (10, 13):
                 line = bytes(self.line)
+                if self.first_line:
+                    self.first_line = False
+                    line = line.removeprefix(b"\xef\xbb\xbf")
                 self.line.clear()
                 self.after_cr = char == 13
                 empty = self.line_length == 0
@@ -123,14 +127,10 @@ class ResponseHeaders(dict):
     event_retry_after = 0.0
 
 
-class ResponseHeaders(dict):
-    # Scheduling metadata is not an HTTP header and must never be forwarded.
-    event_retry_after = 0.0
-
-
-def retry_after(headers):
+def retry_after(headers, event_cap=None):
     normalized = {str(k).lower(): v for k, v in headers.items()}
-    delays = [getattr(headers, "event_retry_after", 0.0)]
+    event_hint = getattr(headers, "event_retry_after", 0.0)
+    delays = [min(event_hint, event_cap) if event_cap is not None else event_hint]
     for key, divisor in (("retry-after", 1), ("retry-after-ms", 1000)):
         value = normalized.get(key, "")
         try:
@@ -321,7 +321,7 @@ def classify_event(payload):
     """Only known empty setup events may be buffered; unknown output commits."""
     try:
         evt = json.loads(payload)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return "commit", "unknown event"
     if not isinstance(evt, dict):
         return "commit", "unknown event"
@@ -329,20 +329,35 @@ def classify_event(payload):
     response = evt.get("response")
     response = response if isinstance(response, dict) else {}
     err = response.get("error") or evt.get("error")
+    if response.get("output") or evt.get("output"):
+        return "commit", "response output"
     if kind in ("error", "response.error", "response.failed"):
         err = err if isinstance(err, dict) else evt
         return ("retry", "overload") if is_overload(err) else ("commit", "error event")
     if kind in ("response.created", "response.in_progress", "response.queued", "response.metadata", "ping"):
-        return ("commit", "lifecycle output") if response.get("output") else (None, None)
+        return None, None
+
+    # An "added" event can already contain output. Defer only known empty
+    # placeholders, never a populated summary, tool call or unfamiliar part.
     item = evt.get("item")
-    if (kind == "response.output_item.added" and isinstance(item, dict)
-            and item.get("type") == "message" and item.get("role") == "assistant"
-            and not item.get("content")):
-        return None, None
-    if kind == "response.output_item.added" and isinstance(item, dict) and item.get("type") == "reasoning":
-        return None, None
-    if kind in ("response.content_part.added", "response.reasoning_summary_part.added"):
-        return None, None
+    if kind == "response.output_item.added" and isinstance(item, dict):
+        if (item.get("type") == "message" and item.get("role") == "assistant"
+                and item.get("content") == []
+                and set(item) <= {"id", "type", "role", "status", "content", "phase", "end_turn"}):
+            return None, None
+        if (item.get("type") == "reasoning" and item.get("summary") == []
+                and item.get("content") in (None, []) and item.get("encrypted_content") is None
+                and set(item) <= {"id", "type", "status", "summary", "content", "encrypted_content"}):
+            return None, None
+    part = evt.get("part")
+    if isinstance(part, dict) and part.get("text") == "":
+        if (kind == "response.content_part.added" and part.get("type") == "output_text"
+                and not part.get("annotations") and not part.get("logprobs")
+                and set(part) <= {"type", "text", "annotations", "logprobs"}):
+            return None, None
+        if (kind == "response.reasoning_summary_part.added" and part.get("type") == "summary_text"
+                and set(part) <= {"type", "text"}):
+            return None, None
     return "commit", "output event"
 
 
@@ -359,6 +374,8 @@ def looks_like_sse_start(data):
     is forwarded untouched instead of being held for inspection.
     """
     head = bytes(data)
+    if b"\xef\xbb\xbf".startswith(head):
+        return None
     if head.startswith(b"\xef\xbb\xbf"):
         head = head[3:]
     head = head.lstrip(b"\r\n")
@@ -367,8 +384,7 @@ def looks_like_sse_start(data):
     if head.startswith(SSE_FRAME_PREFIXES):
         return True
     # A field name alone on a line (e.g. b"data\n") is also valid SSE.
-    line = head.split(b"\n", 1)[0].rstrip(b"\r")
-    if line in (b"data", b"event", b"id", b"retry") and b"\n" in head:
+    if any(head.startswith((name + b"\n", name + b"\r")) for name in (b"data", b"event", b"id", b"retry")):
         return True
     if any(prefix.startswith(head) for prefix in SSE_FRAME_PREFIXES):
         return None
@@ -401,9 +417,9 @@ def attempt(path, headers, body, timeout, commit_by, cancelled=lambda: False,
                 error = {}
             mode = "retry" if resp.status in (429, 500, 502, 503, 504) and not is_denied(error) else "passthrough"
             return mode, resp.status, response_headers, data, None, "http " + str(resp.status)
-        ctype = resp.getheader("Content-Type", "").lower()
+        ctype = resp.getheader("Content-Type", "").strip().lower()
         encoding = resp.getheader("Content-Encoding", "identity").lower()
-        if (ctype and "text/event-stream" not in ctype) or encoding not in ("", "identity"):
+        if (ctype and ctype.split(";", 1)[0].strip() != "text/event-stream") or encoding not in ("", "identity"):
             # No SSE inspection of JSON, binary, or compressed bodies. An empty
             # content-type may still be SSE (see the frame guard below): the
             # upstream sends that on dropped streams, and we need to see the
@@ -424,29 +440,32 @@ def attempt(path, headers, body, timeout, commit_by, cancelled=lambda: False,
         while True:
             chunk = resp.read1(min(65536, prelude_limit - len(prelude)))
             if not chunk:
-                if not sse_decided and prelude:
+                if not sse_decided:
                     # Header-less body that never resolved into an SSE frame
                     # opener: forward what arrived instead of replaying it.
                     watch.commit()
                     conn._relay_watch = watch
                     retained = True
                     return "stream", 200, response_headers, bytes(prelude), conn, resp
-                # Empty stream before any model output: the upstream accepted
-                # the request then dropped it (observed overload behaviour).
-                # Nothing was sent to the client yet, so replaying is safe.
-                return "retry", 502, {"Content-Type": "text/plain"}, b"", None, "early EOF"
+                # EOF alone cannot tell us whether the POST already ran.
+                return ("passthrough", 502, {"Content-Type": "text/plain"},
+                        b"relay: upstream ended before output\n", None, "early EOF")
             prelude.extend(chunk)
             if not sse_decided:
                 verdict_sse = looks_like_sse_start(prelude)
-                if verdict_sse is False:
+                if verdict_sse is False or (verdict_sse is None and len(prelude) >= prelude_limit):
                     watch.commit()
                     conn._relay_watch = watch
                     retained = True
                     return "stream", 200, response_headers, bytes(prelude), conn, resp
-                if verdict_sse is None and len(prelude) < prelude_limit:
+                if verdict_sse is None:
                     continue
-                # Decided (or the prelude cap forces a decision): parse
-                # everything buffered so far, not just this chunk.
+                # Supply a usable media type on both success and exhausted
+                # overloads. Leave unrecognized bodies and their headers alone.
+                for key in list(response_headers):
+                    if key.lower() == "content-type":
+                        del response_headers[key]
+                response_headers["Content-Type"] = "text/event-stream"
                 sse_decided = True
                 chunk = bytes(prelude)
             for payload in parser.feed(chunk):
@@ -583,7 +602,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         cport = self.client_address[1]
-        log(f"[{cport}] {self.command} {path} ({len(body)}B){analyze(self, body)}")
+        log(f"[{cport}] {self.command} {parsed.path} ({len(body)}B){analyze(self, body)}")
         deadline = time.monotonic() + ARGS.total_budget
         attempt_no = 0
         last = None
@@ -608,8 +627,6 @@ class Handler(BaseHTTPRequestHandler):
             if mode == "stream":
                 if getattr(conn, "_relay_prelude_cap_hit", False):
                     log(f"[{cport}] prelude_cap_hit limit={len(prelude)}B; committing without replay")
-                if getattr(conn, "_relay_prelude_cap_hit", False):
-                    log(f"[{cport}] prelude_cap_hit limit={len(prelude)}B; committing without replay")
                 log(f"[{cport}] attempt {attempt_no}: ok, streaming")
                 self._stream_back(resp_headers, prelude, conn, resp)
                 return
@@ -619,12 +636,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             last = (status, resp_headers, prelude)
             hint = retry_after(resp_headers)
-            # Opt-in only: by default the server hint is honoured as-is, even
-            # when it exceeds the remaining budget (see issue #9). A cap is
-            # applied only when the operator explicitly passes
-            # --retry-after-cap, trading an earlier retry for more attempts.
+            # An opt-in cap on embedded hints never shortens HTTP Retry-After.
             cap = getattr(ARGS, "retry_after_cap", None)
-            effective_hint = min(hint, cap) if cap else hint
+            effective_hint = (retry_after(resp_headers, cap)
+                              if cap is not None and getattr(resp_headers, "event_retry_after", 0) > cap
+                              else hint)
             capped = f" capped_to={effective_hint:g}s (opt-in --retry-after-cap)" if effective_hint < hint else ""
             log(f"[{cport}] attempt {attempt_no}: retryable ({resp}) retry_after={hint:g}s{capped}")
             if attempt_no >= ARGS.max_attempts or time.monotonic() >= deadline:
@@ -633,7 +649,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             delay = min(ARGS.backoff_max, ARGS.backoff_base * (1.6 ** (attempt_no - 1)))
             delay = max(delay * random.uniform(0.7, 1.3), effective_hint)
-            end = min(deadline, time.monotonic() + delay)
+            now = time.monotonic()
+            if effective_hint >= deadline - now:
+                log(f"[{cport}] retry delay exceeds remaining budget ({max(0, deadline - now):.1f}s); "
+                    "no further attempt before deadline")
+            end = min(deadline, now + delay)
             while time.monotonic() < end:
                 if self._client_gone():
                     log(f"[{cport}] abandoning retries after {attempt_no} attempts (client gone)")
@@ -658,16 +678,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _passthrough(self, path, headers, body):
         started = time.time()
+        log_path = path.partition("?")[0]
         conn = upstream_connection(ARGS.timeout)
         try:
             conn.request(self.command, path, body=body or None, headers=headers)
             resp = conn.getresponse()
             data = resp.read()
             self._send_simple(resp.status, dict(resp.getheaders()), data)
-            log(f"[{self.client_address[1]}] {self.command} {path} -> {resp.status} "
+            log(f"[{self.client_address[1]}] {self.command} {log_path} -> {resp.status} "
                 f"{len(data)}B in {time.time() - started:.1f}s")
         except Exception as exc:  # noqa: BLE001
-            log(f"[{self.client_address[1]}] {self.command} {path} -> error {exc!r}")
+            log(f"[{self.client_address[1]}] {self.command} {log_path} -> error {type(exc).__name__}")
             self._send_simple(502, {"Content-Type": "text/plain"}, f"relay: {exc}\n".encode())
         finally:
             conn.close()
@@ -699,10 +720,8 @@ class Handler(BaseHTTPRequestHandler):
                         retry_delay = event_delay(error)
         try:
             self.send_response(200)
-            ctype = next((v for k, v in resp_headers.items() if k.lower() == "content-type"), "text/event-stream")
-            self.send_header("Content-Type", ctype)
             for key, value in resp_headers.items():
-                if key.lower() not in HOP_BY_HOP | {"content-type", "cache-control"}:
+                if key.lower() not in HOP_BY_HOP | {"cache-control"}:
                     self.send_header(key, value)
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "close")
@@ -727,7 +746,8 @@ class Handler(BaseHTTPRequestHandler):
             if watch and watch.reason:
                 outcome = watch.reason
             cport = getattr(self, "client_address", (None, "?"))[1]
-            log(f"[{cport}] stream ended: {outcome}; terminal={terminal}; "
+            inspection = "" if inspect_sse else " sse=no;"
+            log(f"[{cport}] stream ended: {outcome}; terminal={terminal};{inspection} "
                 f"forwarded={forwarded}B; elapsed={time.monotonic() - started:.1f}s; "
                 f"code={error_code}; retry_after={retry_delay:g}s; skipped_events={parser.skipped}; not replayed")
             if watch:
@@ -789,10 +809,8 @@ def main():
     p.add_argument("--backoff-base", type=float, default=1.0)
     p.add_argument("--backoff-max", type=float, default=8.0)
     p.add_argument("--retry-after-cap", type=positive_seconds, default=None,
-                   help="opt-in: cap a Retry-After hint (embedded or HTTP) at this many "
-                        "seconds before the next attempt, retrying sooner than the "
-                        "server asked (the upstream has sent 319-369s hints). "
-                        "Default: off; the hint is honoured as-is")
+                   help="opt-in: retry sooner than an embedded SSE hint by capping it "
+                        "at this many seconds. HTTP Retry-After still applies. Default: off")
     p.add_argument("--commit-deadline", type=float, default=120.0,
                    help="max seconds to hold the stream head while deciding to retry")
     p.add_argument("--prelude-limit", type=int, default=1048576,
